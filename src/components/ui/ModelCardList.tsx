@@ -1,9 +1,11 @@
+import type { ReactNode } from "react";
 import { Globe, Download, Trash2, X, ExternalLink } from "../icons";
 import { useTranslation } from "react-i18next";
 import { Button } from "./button";
 import { cn } from "../lib/utils";
 import type { ColorScheme } from "../../utils/modelPickerStyles";
 import { createExternalLinkHandler, withUtm } from "../../utils/externalLinks";
+import { isListedModel } from "../../models/legacyModels";
 
 export interface ModelCardOption {
   value: string;
@@ -20,6 +22,10 @@ export interface ModelCardOption {
   isDownloading?: boolean;
   isCancelling?: boolean;
   recommended?: boolean;
+  // Shown grayed out and can't be picked; a downloaded one can still be deleted.
+  legacy?: boolean;
+  policyBlocked?: boolean;
+  policyRefusal?: { labelKey: string; hintKey: string };
 }
 
 const COLOR_CONFIG: Record<
@@ -43,6 +49,9 @@ const COLOR_CONFIG: Record<
   },
 };
 
+// The default card without its hover lift: a legacy card can't be picked.
+const LEGACY_CARD_CLASS = "border-border bg-surface-1 dark:border-white/10 dark:bg-white/3";
+
 interface ModelCardProps {
   model: ModelCardOption;
   isSelected: boolean;
@@ -51,6 +60,7 @@ interface ModelCardProps {
   // Long-form descriptions (e.g. OpenRouter) fill the row and ellipsize
   // instead of sitting flush-right like short metadata.
   truncateDescription?: boolean;
+  accessory?: ReactNode;
   // Local model actions (optional - when provided, enables local model UI)
   onDownload?: (modelId: string) => void;
   onDelete?: (modelId: string) => void;
@@ -63,6 +73,7 @@ export function ModelCard({
   onSelect,
   colorScheme = "purple",
   truncateDescription = false,
+  accessory,
   onDownload,
   onDelete,
   onCancelDownload,
@@ -73,16 +84,13 @@ export function ModelCard({
   const isDownloaded = model.isDownloaded;
   const isDownloading = model.isDownloading;
   const modelIsCancelling = model.isCancelling ?? false;
+  const isLegacy = Boolean(model.legacy);
+  const isBlocked = Boolean(model.policyBlocked);
+  const isSelectable = !isLegacy && !isBlocked && (!isLocalMode || (isDownloaded && !isSelected));
   const specHref = model.specUrl ? withUtm(model.specUrl, "model_spec") : undefined;
 
   const handleCardClick = () => {
-    if (isLocalMode) {
-      if (isDownloaded && !isSelected) {
-        onSelect(model.value);
-      }
-    } else {
-      onSelect(model.value);
-    }
+    if (isSelectable) onSelect(model.value);
   };
 
   const getStatusDotClass = () => {
@@ -92,6 +100,7 @@ export function ModelCard({
         : "bg-muted-foreground/30";
     }
     if (isDownloaded) {
+      // Same static glow as the cloud dot — an infinite pulse here burned idle GPU.
       return isSelected
         ? "bg-primary shadow-[0_0_6px_oklch(0.62_0.22_260/0.6)]"
         : "bg-success shadow-[0_0_4px_rgba(34,197,94,0.5)]";
@@ -105,18 +114,26 @@ export function ModelCard({
   return (
     <div
       onClick={handleCardClick}
+      title={
+        isBlocked
+          ? t(model.policyRefusal?.hintKey ?? "models.policy.modelBlocked")
+          : isLegacy
+            ? t("models.legacyHint")
+            : undefined
+      }
+      aria-disabled={isLegacy || isBlocked || undefined}
       className={`relative w-full p-2 rounded-md border text-start transition-colors duration-200 group overflow-hidden ${
-        isSelected ? styles.selected : styles.default
-      } ${!isLocalMode || (isDownloaded && !isSelected) ? "cursor-pointer" : ""}`}
+        isSelected && !isBlocked
+          ? styles.selected
+          : isLegacy || isBlocked
+            ? LEGACY_CARD_CLASS
+            : styles.default
+      } ${isSelectable ? "cursor-pointer" : ""}`}
     >
       <div className="flex items-center gap-1.5">
         <div
           className={`w-1.5 h-1.5 rounded-full shrink-0 ${getStatusDotClass()} ${
-            isSelected && isDownloaded
-              ? "animate-[pulse-glow_2s_ease-in-out_infinite]"
-              : isDownloading
-                ? "animate-[spinner-rotate_1s_linear_infinite]"
-                : ""
+            isDownloading ? "animate-[spinner-rotate_1s_linear_infinite]" : ""
           }`}
         />
 
@@ -134,7 +151,8 @@ export function ModelCard({
         <span
           dir="ltr"
           className={cn(
-            "text-sm font-semibold text-foreground truncate tracking-tight",
+            "text-sm font-semibold truncate tracking-tight",
+            isLegacy ? "text-muted-foreground" : "text-foreground",
             truncateDescription && (model.description ? "shrink-0 max-w-[60%]" : "min-w-0 flex-1")
           )}
         >
@@ -162,14 +180,25 @@ export function ModelCard({
           </a>
         )}
 
-        {model.recommended && (
+        {model.recommended && !isBlocked && (
           <span className="text-xs font-medium text-primary px-1.5 py-0.5 bg-primary/10 rounded-sm shrink-0">
             {t("common.recommended")}
           </span>
         )}
+        {isBlocked && (
+          <span className="text-xs text-muted-foreground">
+            {t(model.policyRefusal?.labelKey ?? "models.policy.notApproved")}
+          </span>
+        )}
+        {isLegacy && (
+          <span className="text-xs font-medium text-muted-foreground px-1.5 py-0.5 bg-muted rounded-sm shrink-0">
+            {t("models.legacy")}
+          </span>
+        )}
 
         <div className="ms-auto flex items-center gap-1.5 shrink-0">
-          {isSelected && (
+          {accessory}
+          {isSelected && !isBlocked && (
             <span className="text-xs font-medium text-primary px-2 py-0.5 bg-primary/10 rounded-sm">
               {t("common.active")}
             </span>
@@ -183,9 +212,10 @@ export function ModelCard({
                     e.stopPropagation();
                     onDelete?.(model.value);
                   }}
-                  size="sm"
+                  aria-label={t("common.delete")}
+                  size="icon"
                   variant="ghost"
-                  className="h-6 w-6 p-0 text-muted-foreground/70 hover:text-destructive opacity-0 group-hover:opacity-100 transition-[color,opacity,transform] active:scale-95"
+                  className={`size-6 text-muted-foreground/70 hover:text-destructive ${isBlocked ? "" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"} transition-[color,opacity,transform] active:scale-95`}
                 >
                   <Trash2 size={12} />
                 </Button>
@@ -203,7 +233,7 @@ export function ModelCard({
                   <X size={11} className="me-0.5" />
                   {modelIsCancelling ? "..." : t("common.cancel")}
                 </Button>
-              ) : (
+              ) : isLegacy || isBlocked ? null : (
                 <Button
                   onClick={(e) => {
                     e.stopPropagation();
@@ -232,6 +262,7 @@ interface ModelCardListProps {
   colorScheme?: ColorScheme;
   className?: string;
   truncateDescription?: boolean;
+  renderModelAccessory?: (model: ModelCardOption) => ReactNode;
   // Local model actions (optional - when provided, enables local model UI)
   onDownload?: (modelId: string) => void;
   onDelete?: (modelId: string) => void;
@@ -245,26 +276,31 @@ export default function ModelCardList({
   colorScheme = "purple",
   className = "",
   truncateDescription = false,
+  renderModelAccessory,
   onDownload,
   onDelete,
   onCancelDownload,
 }: ModelCardListProps) {
   const { t } = useTranslation();
+  const listedModels = models.filter((model) =>
+    isListedModel(model, model.value === selectedModel, model.isDownloaded)
+  );
 
-  if (models.length === 0) {
+  if (listedModels.length === 0) {
     return <p className="text-sm text-muted-foreground py-2">{t("models.noneAvailable")}</p>;
   }
 
   return (
     <div className={`space-y-0.5 ${className}`}>
-      {models.map((model) => (
+      {listedModels.map((model) => (
         <ModelCard
           key={model.value}
           model={model}
-          isSelected={selectedModel === model.value}
+          isSelected={selectedModel === model.value && !model.policyBlocked}
           onSelect={onModelSelect}
           colorScheme={colorScheme}
           truncateDescription={truncateDescription}
+          accessory={renderModelAccessory?.(model)}
           onDownload={onDownload}
           onDelete={onDelete}
           onCancelDownload={onCancelDownload}

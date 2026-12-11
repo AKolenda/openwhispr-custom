@@ -1,21 +1,18 @@
 import React, { useState } from "react";
-import {
-  Gift,
-  Lock,
-  Settings,
-  ShieldCheck,
-  HelpCircle,
-  UserCircle,
-  UserPlus,
-  X,
-  Zap,
-} from "./icons";
+import { useStore } from "zustand";
+import { Gift, Lock, Settings, ShieldCheck, HelpCircle, Star, X, Zap } from "./icons";
 import logoIcon from "../assets/icon.png";
+import githubMark from "../assets/icons/github.svg";
 import { useTranslation } from "react-i18next";
 import { cn } from "./lib/utils";
-import SupportDropdown from "./ui/SupportDropdown";
 import { Button } from "./ui/button";
+import WorkspaceSwitcher from "./WorkspaceSwitcher";
+import { useGitHubStarNudge } from "../hooks/useGitHubStarNudge";
+import { sidebarCards } from "../lib/githubStarNudge";
+import { GITHUB_REPO_URL } from "../lib/support";
 import type { UpsellDecision } from "../lib/upsell";
+import type { SettingsNavigationStore } from "../stores/settingsNavigationStore";
+import { openExternalLink } from "../utils/externalLinks";
 import { useControlPanelNavItems, type ControlPanelView } from "./controlPanelNav";
 
 export type { ControlPanelView };
@@ -29,44 +26,53 @@ const rowButtonClass =
 
 interface ControlPanelSidebarProps {
   activeView: ControlPanelView;
+  chatNeedsAttention?: boolean;
   onViewChange: (view: ControlPanelView) => void;
   onOpenSettings: () => void;
+  onOpenHelp: () => void;
   onOpenReferrals?: () => void;
-  onInviteTeam?: () => void;
   onUpgrade?: () => void;
   isOverLimit?: boolean;
-  userName?: string | null;
-  userEmail?: string | null;
-  userImage?: string | null;
   isSignedIn?: boolean;
-  authLoaded?: boolean;
   upsell: UpsellDecision;
   updateAction?: React.ReactNode;
+  settingsNavigation: SettingsNavigationStore;
+  /** False when the layout has no room for it; the intro also waits while Settings is open. */
+  workspaceIntroAllowed?: boolean;
 }
 
 export default function ControlPanelSidebar({
   activeView,
+  chatNeedsAttention = false,
   onViewChange,
   onOpenSettings,
+  onOpenHelp,
   onOpenReferrals,
-  onInviteTeam,
   onUpgrade,
   isOverLimit,
-  userName,
-  userEmail,
-  userImage,
   isSignedIn,
-  authLoaded,
   upsell,
   updateAction,
+  settingsNavigation,
+  workspaceIntroAllowed = false,
 }: ControlPanelSidebarProps) {
   const { t } = useTranslation();
+  // Subscribed here, not in ControlPanel, so opening Settings re-renders only the sidebar.
+  const settingsOpen = useStore(settingsNavigation, (state) => state.section !== null);
   const [upgradeDismissed, setUpgradeDismissed] = useState(
     () => localStorage.getItem("upgradeProDismissed") === "true"
   );
 
+  const starNudge = useGitHubStarNudge(Boolean(isSignedIn));
+  const localStar = starNudge.nudge === "local";
+
   const showLimitBanner = upsell === "show" && Boolean(isSignedIn) && Boolean(isOverLimit);
-  const showUpgradeBanner = upsell === "show" && !showLimitBanner && !upgradeDismissed;
+  const cards = sidebarCards({
+    nudge: starNudge.nudge,
+    upsell,
+    upgradeDismissed,
+    limitReached: showLimitBanner,
+  });
 
   const navItems = useControlPanelNavItems();
 
@@ -113,6 +119,14 @@ export default function ControlPanelSidebar({
               >
                 {item.label}
               </span>
+              {item.id === "chat" && chatNeedsAttention && (
+                <span
+                  role="status"
+                  aria-label={t("agentWindow.waitingForAnswer")}
+                  title={t("agentWindow.waitingForAnswer")}
+                  className="ms-auto size-1.5 shrink-0 rounded-full bg-primary"
+                />
+              )}
             </button>
           );
         })}
@@ -139,7 +153,48 @@ export default function ControlPanelSidebar({
         </div>
       )}
 
-      {showUpgradeBanner && (
+      {cards.star && (
+        <div className="px-2 pb-2">
+          <div className="relative rounded-xl bg-card p-3">
+            <button
+              onClick={starNudge.finish}
+              aria-label={t("common.dismiss")}
+              className="absolute top-2 end-2 p-0.5 rounded-sm text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+            >
+              <X size={12} />
+            </button>
+            <span className="mb-2.5 grid size-7 place-items-center rounded-md bg-surface-3">
+              <img
+                src={githubMark}
+                alt=""
+                aria-hidden="true"
+                draggable={false}
+                className="size-4 select-none icon-monochrome"
+              />
+            </span>
+            <p className="text-[13px] font-semibold text-foreground mb-0.5">
+              {t(localStar ? "sidebar.githubStar.localTitle" : "sidebar.githubStar.title")}
+            </p>
+            <p className="text-xs leading-snug text-muted-foreground mb-2.5">
+              {t(localStar ? "sidebar.githubStar.localBody" : "sidebar.githubStar.body")}
+            </p>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                openExternalLink(GITHUB_REPO_URL);
+                starNudge.finish();
+              }}
+              className="h-7 w-full text-xs"
+            >
+              <Star size={12} />
+              {t("sidebar.githubStar.action")}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {cards.upgrade && (
         <div className="px-2 pb-2">
           <div className="relative rounded-xl border border-[#6c50e9]/25 dark:border-[#6c50e9]/40 bg-card bg-gradient-to-b from-[#6c50e9]/15 via-[#6c50e9]/5 to-transparent dark:from-[#6c50e9]/30 dark:via-[#6c50e9]/10 p-3">
             <button
@@ -187,17 +242,6 @@ export default function ControlPanelSidebar({
           </div>
         )}
 
-        {onInviteTeam && (
-          <button
-            onClick={onInviteTeam}
-            aria-label={t("sidebar.inviteTeam")}
-            className={rowButtonClass}
-          >
-            <UserPlus size={16} className={rowIconClass} />
-            <span className={rowLabelClass}>{t("sidebar.inviteTeam")}</span>
-          </button>
-        )}
-
         {isSignedIn && onOpenReferrals && (
           <button
             onClick={onOpenReferrals}
@@ -218,44 +262,13 @@ export default function ControlPanelSidebar({
           <span className={rowLabelClass}>{t("sidebar.settings")}</span>
         </button>
 
-        <SupportDropdown
-          trigger={
-            <button aria-label={t("sidebar.support")} className={rowButtonClass}>
-              <HelpCircle size={16} className={rowIconClass} />
-              <span className={rowLabelClass}>{t("sidebar.support")}</span>
-            </button>
-          }
-        />
+        <button onClick={onOpenHelp} aria-label={t("sidebar.getHelp")} className={rowButtonClass}>
+          <HelpCircle size={16} className={rowIconClass} />
+          <span className={rowLabelClass}>{t("sidebar.getHelp")}</span>
+        </button>
 
-        <div className="mx-1 h-px bg-border/10 dark:bg-white/6 my-1.5!" />
-
-        <div className="flex items-center gap-2.5 px-2.5 py-1.5 rounded-md">
-          {userImage ? (
-            <img src={userImage} alt="" className="w-6 h-6 rounded-full shrink-0 object-cover" />
-          ) : (
-            <UserCircle size={18} className="shrink-0 text-foreground/50 dark:text-foreground/45" />
-          )}
-          <div className="flex-1 min-w-0">
-            {isSignedIn && (userName || userEmail) ? (
-              <>
-                <p
-                  dir="auto"
-                  className="text-xs text-foreground/80 dark:text-foreground/80 truncate leading-tight"
-                >
-                  {userName || t("sidebar.defaultUser")}
-                </p>
-                {userEmail && (
-                  <p className="text-xs text-foreground/55 dark:text-foreground/55 truncate leading-tight">
-                    <bdi dir="ltr">{userEmail}</bdi>
-                  </p>
-                )}
-              </>
-            ) : authLoaded && !isSignedIn ? (
-              <p className="text-xs text-foreground/45 dark:text-foreground/55">
-                {t("sidebar.notSignedIn")}
-              </p>
-            ) : null}
-          </div>
+        <div className="pt-1">
+          <WorkspaceSwitcher introAllowed={workspaceIntroAllowed && !settingsOpen} />
         </div>
       </div>
     </div>

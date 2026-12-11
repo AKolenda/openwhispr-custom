@@ -282,7 +282,7 @@ export function applyOpenRouterRouting(
 /** AI SDK requests take this path; raw Chat Completions use applyOpenRouterRouting above. */
 export function createOpenRouterRoutingFetch(
   next: typeof fetch,
-  disableReasoning = false,
+  reasoning: Record<string, unknown> | null = null,
   storage?: RoutingStorage
 ): typeof fetch {
   return async (input, init) => {
@@ -305,7 +305,7 @@ export function createOpenRouterRoutingFetch(
     }
     if (!object(body)) return next(input, init);
     applyOpenRouterRouting(body, "openrouter", url, storage ?? browserStorage());
-    if (disableReasoning) body.reasoning = { enabled: false };
+    if (reasoning) body.reasoning = reasoning;
     return next(input, { ...init, body: JSON.stringify(body) });
   };
 }

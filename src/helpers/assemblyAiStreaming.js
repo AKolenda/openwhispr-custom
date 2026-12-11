@@ -1,5 +1,11 @@
 const WebSocket = require("ws");
 const debugLogger = require("./debugLogger");
+const {
+  closedBeforeReady,
+  connectTimeoutError,
+  tagWebSocketError,
+} = require("./streamingCloseError");
+const { WARM_IDLE_TIMEOUT_MS, WarmConnectionIdleTimer } = require("./warmConnectionIdleTimer");
 
 const SAMPLE_RATE = 16000;
 const WEBSOCKET_TIMEOUT_MS = 30000;
@@ -9,6 +15,7 @@ const TOKEN_EXPIRY_MS = 300000;
 const REWARM_DELAY_MS = 2000;
 const MAX_REWARM_ATTEMPTS = 10;
 const KEEPALIVE_INTERVAL_MS = 15000;
+const COLD_START_BUFFER_MAX = 3 * SAMPLE_RATE * 2; // 3 seconds of 16-bit PCM
 const MIN_FRAME_MS = 50;
 // AssemblyAI hard-closes the session outside 50-1000 ms but documents 50-250 ms
 // as the supported shape, so the split targets the recommended ceiling: 1000 would
@@ -21,7 +28,7 @@ const minFrameBytes = (sampleRate) => Math.ceil((sampleRate * 2 * MIN_FRAME_MS) 
 const maxFrameBytes = (sampleRate) => Math.floor((sampleRate * 2 * MAX_FRAME_MS) / 1000);
 
 class AssemblyAiStreaming {
-  constructor() {
+  constructor(options = {}) {
     this.ws = null;
     this.sessionId = null;
     this.isConnected = false;
@@ -50,9 +57,18 @@ class AssemblyAiStreaming {
     this.rewarmAttempts = 0;
     this.rewarmTimer = null;
     this.keepAliveInterval = null;
+    this.warmIdleTimeoutMs = options?.warmIdleTimeoutMs ?? WARM_IDLE_TIMEOUT_MS;
+    this._warmIdle = new WarmConnectionIdleTimer({
+      defaultTimeoutMs: this.warmIdleTimeoutMs,
+      onTimeout: () => {
+        debugLogger.debug("AssemblyAI warm connection idle timeout reached, closing connection");
+        this.cleanupWarmConnection();
+      },
+    });
     this.isDisconnecting = false;
     this.pendingAudio = [];
     this.pendingAudioBytes = 0;
+    this.bufferingAudio = false;
     this.completedSegments = [];
     this.speechStartedAt = null;
   }
@@ -138,6 +154,24 @@ class AssemblyAiStreaming {
     }
   }
 
+  get warmIdleTimer() {
+    return this._warmIdle.timer;
+  }
+
+  startWarmIdleTimer(timeoutMs) {
+    this._warmIdle.start(timeoutMs);
+  }
+
+  stopWarmIdleTimer() {
+    this._warmIdle.stop();
+  }
+
+  resetWarmIdleTimer(timeoutMs) {
+    if (this.hasWarmConnection()) {
+      this._warmIdle.start(timeoutMs);
+    }
+  }
+
   async warmup(options = {}) {
     const { token } = options;
     if (!token) {
@@ -146,6 +180,9 @@ class AssemblyAiStreaming {
 
     this.adoptMode(options);
     if (this.warmConnection) {
+      if (this.warmConnectionReady) {
+        this.resetWarmIdleTimer(options.idleTimeoutMs);
+      }
       debugLogger.debug(
         this.warmConnectionReady
           ? "AssemblyAI connection already warm"
@@ -166,20 +203,21 @@ class AssemblyAiStreaming {
 
     return new Promise((resolve, reject) => {
       let settled = false;
+      const socket = new WebSocket(url);
+      this.warmConnection = socket;
+
       const warmupTimeout = setTimeout(() => {
         if (settled) return;
         settled = true;
-        this.cleanupWarmConnection();
+        if (this.warmConnection === socket) this.cleanupWarmConnection();
         reject(new Error("AssemblyAI warmup connection timeout"));
       }, WEBSOCKET_TIMEOUT_MS);
 
-      this.warmConnection = new WebSocket(url);
-
-      this.warmConnection.on("open", () => {
+      socket.on("open", () => {
         debugLogger.debug("AssemblyAI warm connection socket opened");
       });
 
-      this.warmConnection.on("message", (data) => {
+      socket.on("message", (data) => {
         try {
           const message = JSON.parse(data.toString());
           if (message.type === "Begin" && !settled) {
@@ -188,6 +226,11 @@ class AssemblyAiStreaming {
             this.warmConnectionReady = true;
             this.warmSessionId = message.id || null;
             this.startKeepAlive();
+            if (Object.prototype.hasOwnProperty.call(options, "_warmIdleDeadline")) {
+              this._warmIdle.armUntil(options._warmIdleDeadline);
+            } else {
+              this.startWarmIdleTimer(options.idleTimeoutMs);
+            }
             debugLogger.debug("AssemblyAI connection warmed up", { sessionId: message.id });
             resolve();
           }
@@ -196,21 +239,31 @@ class AssemblyAiStreaming {
         }
       });
 
-      this.warmConnection.on("error", (error) => {
+      socket.on("error", (error) => {
         clearTimeout(warmupTimeout);
         debugLogger.error("AssemblyAI warmup connection error", { error: error.message });
-        this.cleanupWarmConnection();
+        if (this.warmConnection === socket) this.cleanupWarmConnection();
         if (!settled) {
           settled = true;
           reject(error);
         }
       });
 
-      this.warmConnection.on("close", (code, reason) => {
+      socket.on("close", (code, reason) => {
         clearTimeout(warmupTimeout);
-        this.stopKeepAlive();
+        // A dropped socket closes after its replacement may have opened; leave that one be.
+        if (this.warmConnection !== socket) {
+          if (!settled) {
+            settled = true;
+            reject(new Error(`AssemblyAI warmup connection closed before ready (code: ${code})`));
+          }
+          return;
+        }
         const wasReady = this.warmConnectionReady;
         const savedOptions = this.warmConnectionOptions ? { ...this.warmConnectionOptions } : null;
+        // Read before cleanupWarmConnection() clears the idle timer so a server-side drop
+        // keeps the original idle deadline instead of resetting to a fresh window.
+        const idleDeadline = this._warmIdle.expiresAt;
         debugLogger.debug("AssemblyAI warm connection closed", {
           wasReady,
           code,
@@ -222,8 +275,11 @@ class AssemblyAiStreaming {
           reject(new Error(`AssemblyAI warmup connection closed before ready (code: ${code})`));
           return;
         }
-        if (wasReady && savedOptions) {
-          this.warmConnectionOptions = savedOptions;
+        if (wasReady && savedOptions && !this._warmIdle.hasExpired(idleDeadline)) {
+          this.warmConnectionOptions =
+            idleDeadline !== null
+              ? { ...savedOptions, _warmIdleDeadline: idleDeadline }
+              : savedOptions;
           this.scheduleRewarm();
         }
       });
@@ -237,6 +293,11 @@ class AssemblyAiStreaming {
     }
     if (this.isConnected) {
       // Active session in progress, don't re-warm
+      return;
+    }
+    const deadline = this.warmConnectionOptions?._warmIdleDeadline;
+    if (this._warmIdle.hasExpired(deadline)) {
+      debugLogger.debug("AssemblyAI warm connection idle window expired, skipping re-warm");
       return;
     }
     const token = this.getCachedToken();
@@ -255,7 +316,9 @@ class AssemblyAiStreaming {
     this.rewarmTimer = setTimeout(() => {
       this.rewarmTimer = null;
       if (this.hasWarmConnection() || this.isConnected) return;
-      this.warmup({ ...this.warmConnectionOptions, token }).catch((err) => {
+      const savedOptions = this.warmConnectionOptions;
+      if (!savedOptions || this._warmIdle.hasExpired(savedOptions._warmIdleDeadline)) return;
+      this.warmup({ ...savedOptions, token }).catch((err) => {
         debugLogger.debug("AssemblyAI auto re-warm failed", { error: err.message });
       });
     }, delay);
@@ -275,6 +338,10 @@ class AssemblyAiStreaming {
     }
 
     this.stopKeepAlive();
+    this.stopWarmIdleTimer();
+    clearTimeout(this.rewarmTimer);
+    this.rewarmTimer = null;
+    this.rewarmAttempts = 0;
 
     this.ws = this.warmConnection;
     this.isConnected = true;
@@ -317,13 +384,17 @@ class AssemblyAiStreaming {
 
   cleanupWarmConnection() {
     this.stopKeepAlive();
+    this.stopWarmIdleTimer();
+    clearTimeout(this.rewarmTimer);
+    this.rewarmTimer = null;
     if (this.warmConnection) {
+      const socket = this.warmConnection;
+      this.warmConnection = null;
       try {
-        this.warmConnection.close();
+        socket.close();
       } catch (err) {
         // Ignore
       }
-      this.warmConnection = null;
     }
     this.warmConnectionReady = false;
     this.warmConnectionOptions = null;
@@ -336,6 +407,14 @@ class AssemblyAiStreaming {
       this.warmConnectionReady &&
       this.warmConnection.readyState === WebSocket.OPEN
     );
+  }
+
+  // Starts holding audio before the socket exists, covering the token fetch and
+  // the handshake so sendAudio() doesn't drop the first words.
+  beginConnecting() {
+    this.bufferingAudio = true;
+    this.pendingAudio = [];
+    this.pendingAudioBytes = 0;
   }
 
   async connect(options = {}) {
@@ -354,6 +433,8 @@ class AssemblyAiStreaming {
     this.lastTurnText = "";
     this.turns = [];
     this.connectionLossNotified = false;
+    // The caller may already be holding audio from before its token fetch.
+    if (!this.bufferingAudio) this.beginConnecting();
 
     this.adoptMode(options);
     // The server pins speech_model at Begin, so a warm socket opened for another
@@ -378,6 +459,7 @@ class AssemblyAiStreaming {
     if (this.hasWarmConnection()) {
       if (this.useWarmConnection()) {
         debugLogger.debug("AssemblyAI using warm connection - instant start");
+        this.sendPendingAudio();
         return;
       }
     }
@@ -391,20 +473,25 @@ class AssemblyAiStreaming {
 
       this.connectionTimeout = setTimeout(() => {
         this.cleanup();
-        reject(new Error("AssemblyAI WebSocket connection timeout"));
+        reject(connectTimeoutError("AssemblyAI WebSocket connection timeout"));
       }, WEBSOCKET_TIMEOUT_MS);
 
-      this.ws = new WebSocket(url);
+      const socket = new WebSocket(url);
+      this.ws = socket;
 
-      this.ws.on("open", () => {
+      socket.on("open", () => {
+        if (this.ws !== socket) return;
         debugLogger.debug("AssemblyAI WebSocket connected");
       });
 
-      this.ws.on("message", (data) => {
+      socket.on("message", (data) => {
+        if (this.ws !== socket) return;
         this.handleMessage(data);
       });
 
-      this.ws.on("error", (error) => {
+      socket.on("error", (error) => {
+        if (this.ws !== socket) return;
+        tagWebSocketError(error);
         const wasActive = this.isConnected;
         debugLogger.error("AssemblyAI WebSocket error", { error: error.message });
         this.cleanup();
@@ -420,7 +507,8 @@ class AssemblyAiStreaming {
         }
       });
 
-      this.ws.on("close", (code, reason) => {
+      socket.on("close", (code, reason) => {
+        if (this.ws !== socket) return;
         const wasActive = this.isConnected;
         debugLogger.debug("AssemblyAI WebSocket closed", {
           code,
@@ -428,7 +516,9 @@ class AssemblyAiStreaming {
           wasActive,
         });
         if (this.pendingReject) {
-          this.pendingReject(new Error(`AssemblyAI WebSocket closed before ready (code: ${code})`));
+          this.pendingReject(
+            closedBeforeReady(`AssemblyAI WebSocket closed before ready (code: ${code})`, code)
+          );
           this.pendingReject = null;
           this.pendingResolve = null;
         }
@@ -473,6 +563,9 @@ class AssemblyAiStreaming {
               "transcription"
             );
           }
+          // Audio held through the handshake goes out now: a short dictation may
+          // send no further frame to carry it.
+          this.sendPendingAudio();
           if (this.pendingResolve) {
             this.pendingResolve();
             this.pendingResolve = null;
@@ -584,14 +677,29 @@ class AssemblyAiStreaming {
 
   sendAudio(pcmBuffer) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      return false;
+      // Held only while a start is in flight (up to three seconds), then framed like live audio.
+      if (
+        !this.bufferingAudio ||
+        this.isConnected ||
+        this.pendingAudioBytes >= COLD_START_BUFFER_MAX
+      ) {
+        return false;
+      }
+      this.pendingAudio.push(Buffer.from(pcmBuffer));
+      this.pendingAudioBytes += pcmBuffer.length;
+      return true;
     }
 
     this.pendingAudio.push(pcmBuffer);
     this.pendingAudioBytes += pcmBuffer.length;
+    this.sendPendingAudio();
+    return true;
+  }
+
+  sendPendingAudio() {
     const minBytes = minFrameBytes(this.sessionSampleRate);
     if (this.pendingAudioBytes < minBytes) {
-      return true;
+      return;
     }
 
     const frame = Buffer.concat(this.pendingAudio, this.pendingAudioBytes);
@@ -613,7 +721,6 @@ class AssemblyAiStreaming {
       this.pendingAudio.push(remainder);
       this.pendingAudioBytes = remainder.length;
     }
-    return true;
   }
 
   forceEndpoint() {
@@ -626,12 +733,21 @@ class AssemblyAiStreaming {
     return true;
   }
 
-  async disconnect(terminate = true) {
+  async disconnect({ commit = true } = {}) {
+    if (this.pendingReject) {
+      this.pendingReject(new Error("Realtime connection cancelled"));
+      this.pendingReject = null;
+      this.pendingResolve = null;
+      this.isDisconnecting = true;
+      this.cleanup();
+      this.isDisconnecting = false;
+      return { text: this.accumulatedText };
+    }
     if (!this.ws) return { text: this.accumulatedText };
 
     this.isDisconnecting = true;
 
-    if (terminate && this.ws.readyState === WebSocket.OPEN) {
+    if (commit && this.ws.readyState === WebSocket.OPEN) {
       try {
         this.ws.send(JSON.stringify({ type: "Terminate" }));
 
@@ -670,6 +786,7 @@ class AssemblyAiStreaming {
 
     this.pendingAudio = [];
     this.pendingAudioBytes = 0;
+    this.bufferingAudio = false;
     this.completedSegments = [];
     this.speechStartedAt = null;
 
