@@ -1,7 +1,10 @@
-import { useCallback, useMemo, useState } from "react";
+import { useRegistryVersion } from "../hooks/useRegistryVersion";
+import { useCallback, useState } from "react";
 import { AlertTriangle } from "./icons";
 import { useTranslation } from "react-i18next";
 import { Button } from "./ui/button";
+import { PAGE_CONTENT_WIDTH_CLASS } from "./ui/pageWidth";
+import { cn } from "./lib/utils";
 import { DownloadProgressBar } from "./ui/DownloadProgressBar";
 import { useModelDownload } from "../hooks/useModelDownload";
 import { useRequiredLocalModels } from "../hooks/useRequiredLocalModels";
@@ -15,6 +18,7 @@ import { getParakeetModels, getWhisperModels } from "../models/ModelRegistry";
  * if one goes missing again. Deliberately a nag surface, not a hard block.
  */
 export function RequiredModelsBanner() {
+  useRegistryVersion();
   const { t } = useTranslation();
   const { missing, loading, refresh } = useRequiredLocalModels();
   const whisperDownload = useModelDownload({ modelType: "whisper", onDownloadComplete: refresh });
@@ -23,13 +27,10 @@ export function RequiredModelsBanner() {
 
   const parakeetCatalog = getParakeetModels();
   const whisperCatalog = getWhisperModels();
-  const missingNames = useMemo(
-    () =>
-      missing
-        .map((modelId) => (parakeetCatalog[modelId] ?? whisperCatalog[modelId])?.name ?? modelId)
-        .join(", "),
-    [missing, parakeetCatalog, whisperCatalog]
-  );
+  const missingNames = (() =>
+    missing
+      .map((modelId) => (parakeetCatalog[modelId] ?? whisperCatalog[modelId])?.name ?? modelId)
+      .join(", "))();
 
   const downloadMissing = useCallback(async () => {
     setDownloadingAll(true);
@@ -58,7 +59,7 @@ export function RequiredModelsBanner() {
     : null;
 
   return (
-    <div className="max-w-3xl mx-auto w-full mb-3">
+    <div className={cn(PAGE_CONTENT_WIDTH_CLASS, "px-6 mb-3")}>
       <div className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 p-3">
         <div className="flex items-start gap-3">
           <div className="shrink-0 w-8 h-8 rounded-md bg-amber-100 dark:bg-amber-900/50 flex items-center justify-center">
@@ -76,6 +77,7 @@ export function RequiredModelsBanner() {
                 modelName={activeModelName}
                 progress={activeDownload.downloadProgress}
                 isInstalling={activeDownload.isInstalling}
+                isVerifying={activeDownload.isVerifying}
               />
             ) : (
               <Button

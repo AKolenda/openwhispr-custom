@@ -362,6 +362,7 @@ export default function OpenRouterRoutingSettings({ model, apiKey, disableThinki
           <label className="space-y-1" htmlFor={`${id}-input-cap`}>
             <span>Max input USD / million</span>
             <input
+              dir="ltr"
               id={`${id}-input-cap`}
               className={fieldClass}
               type="number"
@@ -378,6 +379,7 @@ export default function OpenRouterRoutingSettings({ model, apiKey, disableThinki
           <label className="space-y-1" htmlFor={`${id}-output-cap`}>
             <span>Max output USD / million</span>
             <input
+              dir="ltr"
               id={`${id}-output-cap`}
               className={fieldClass}
               type="number"

@@ -1,6 +1,6 @@
 # Custom Windows build
 
-This unsigned OpenWhispr 1.10.2 build adds three changes:
+This unsigned OpenWhispr 1.12.5 build adds three changes:
 
 - OpenRouter requests can pin an upstream provider, including Groq when OpenRouter lists it for the selected model.
 - **Escape cancels dictation** is off by default and can be enabled in **Settings > Hotkeys**.
@@ -13,6 +13,8 @@ Revision 6 adds Grok STT streaming: with xAI as the dictation provider on your o
 Revision 7 races a stalled dictation cleanup: when an OpenRouter cleanup hasn't answered after 1.2 s, the same request goes to the fastest other host and the first answer is used, so one slow host no longer holds the dictation for up to the 30 s deadline.
 
 Revision 8 streams GPT Transcribe live, so the OpenAI provider shows the live preview with its most accurate model, and tells OpenAI the dictation language on bring-your-own-key live sessions, which otherwise guessed it per phrase and could switch languages mid-dictation.
+
+Revision 9 moves to upstream OpenWhispr 1.12.5 and speeds up OpenAI cleanup. With OpenAI as the dictation cleanup provider, **Settings > Language Model > Dictation Cleanup** adds an **OpenAI service tier** (Default or Priority) beside the reasoning effort, and the request sends its fixed prompt as `instructions` with an output cap sized to the transcript when the effort is None. Starting a dictation opens the connection to the cleanup provider while you speak. A dictation whose stream returned nothing and whose recording then failed on an account problem (no credit, rejected key, rate limit) now shows that error instead of "We didn't catch that". In the agent window, Escape protection also keeps Esc from discarding a voice take.
 
 The build keeps the official application ID, product name, production profile path, and Windows Credential Manager service. Install it over the existing copy under the same Windows account. Do not uninstall OpenWhispr or delete `%APPDATA%\open-whispr` first.
 

@@ -6,11 +6,11 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$InstallerName = 'OpenWhispr-1.10.2-upstream-escape-v8-x64-Setup.exe'
+$InstallerName = 'OpenWhispr-1.12.5-upstream-escape-v9-x64-Setup.exe'
 $Installer = Join-Path $Root "dist\$InstallerName"
 $Checksum = "$Installer.sha256"
 $Repository = 'AKolenda/openwhispr-custom'
-$ReleaseTag = 'custom-v1.10.2-r8'
+$ReleaseTag = 'custom-v1.12.5-r9'
 
 function Invoke-Checked([string]$Program, [string[]]$Arguments) {
   & $Program @Arguments
@@ -73,9 +73,6 @@ try {
 
     Invoke-Checked 'npm.cmd' @('ci')
     Invoke-Checked 'npm.cmd' @('run', 'typecheck')
-    Invoke-Checked 'npm.cmd' @('install', '--no-save', '--package-lock=false', '--legacy-peer-deps',
-      '@rollup/rollup-win32-x64-msvc', 'lightningcss-win32-x64-msvc',
-      '@tailwindcss/oxide-win32-x64-msvc')
 
     Invoke-Checked 'npm.cmd' @('run', 'compile:native')
     foreach ($download in @(
@@ -87,18 +84,15 @@ try {
       @('scripts/download-meeting-aec-helper.js', '--current'),
       @('scripts/download-whisper-vad-model.js'),
       @('scripts/download-diarization-models.js', '--output-dir', 'resources/bin/diarization-models'),
-      @('scripts/download-nircmd.js'),
       @('scripts/download-windows-fast-paste.js'),
       @('scripts/download-windows-key-listener.js'),
+      @('scripts/download-windows-mic-listener.js'),
       @('scripts/download-windows-system-audio-helper.js'),
       @('scripts/download-brand-fonts.js')
     )) {
       Invoke-Retry 'node.exe' $download
     }
 
-    New-Item -ItemType Directory -Force -Path 'resources/bin' | Out-Null
-    Invoke-Checked 'cl.exe' @('/O2', '/nologo', 'resources\windows-mic-listener.c',
-      '/Fe:resources\bin\windows-mic-listener.exe', 'ole32.lib', 'oleaut32.lib')
     $rendererOutput = Join-Path $Root 'src\dist'
     if (-not $rendererOutput.StartsWith($Root, [System.StringComparison]::OrdinalIgnoreCase)) {
       throw "Refusing to clean renderer output outside the repository: $rendererOutput"
@@ -128,7 +122,7 @@ try {
         '--repo', $Repository, '--clobber')
     } else {
       Invoke-Checked 'gh.exe' @('release', 'create', $ReleaseTag, $Installer, $Checksum,
-        '--repo', $Repository, '--title', 'OpenWhispr 1.10.2 custom Windows build r8',
+        '--repo', $Repository, '--title', 'OpenWhispr 1.12.5 custom Windows build r9',
         '--notes-file', 'CUSTOM-BUILD.md')
     }
     Write-Host "Published: https://github.com/$Repository/releases/tag/$ReleaseTag"

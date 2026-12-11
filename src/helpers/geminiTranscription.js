@@ -1,5 +1,11 @@
 const { net } = require("electron");
 const debugLogger = require("./debugLogger");
+const {
+  PROVIDER_ERROR_CODES,
+  providerHttpError,
+  providerError,
+  redactProviderBody,
+} = require("./providerHttpErrors");
 
 // gemini-3.5-transcribe is only served by the Interactions API; there is no
 // generateContent or OpenAI-compatible endpoint for it.
@@ -26,14 +32,17 @@ function extractText(data) {
     .join(" ");
 }
 
+const MAX_CUSTOM_VOCABULARY = 100;
+
 async function transcribeWithGemini(
-  { audioBuffer, model, contentType, language, keyterms, apiKey },
+  { audioBuffer, model, contentType, language, keyterms, apiKey, signal },
   fetchImpl
 ) {
   if (!apiKey?.trim()) {
-    const error = new Error("Gemini API key not configured. Add your key in Settings.");
-    error.code = "API_KEY_MISSING";
-    throw error;
+    throw providerError(PROVIDER_ERROR_CODES.KEY_MISSING, {
+      provider: "Gemini",
+      surface: "transcription",
+    });
   }
 
   const resolvedModel = model || "gemini-3.5-transcribe";
@@ -41,8 +50,12 @@ async function transcribeWithGemini(
   if (language && language !== "auto") {
     transcriptionConfig.language_codes = [language];
   }
-  if (keyterms && keyterms.length > 0) {
-    transcriptionConfig.custom_vocabulary = keyterms;
+  const customVocabulary = (keyterms || [])
+    .map((term) => String(term).trim())
+    .filter(Boolean)
+    .slice(-MAX_CUSTOM_VOCABULARY);
+  if (customVocabulary.length > 0) {
+    transcriptionConfig.custom_vocabulary = customVocabulary;
   }
   const requestBody = {
     model: resolvedModel,
@@ -71,29 +84,24 @@ async function transcribeWithGemini(
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
     body: JSON.stringify(requestBody),
+    ...(signal ? { signal } : {}),
   });
 
   if (!response.ok) {
     const errorText = await response.text().catch(() => "");
-    // Google rejects a bad key with 400 + reason API_KEY_INVALID rather than 401,
-    // so status alone would surface the raw JSON instead of a fixable message.
-    if (
-      response.status === 401 ||
-      response.status === 403 ||
-      errorText.includes("API_KEY_INVALID")
-    ) {
-      const error = new Error("Invalid Gemini API key. Check your key in Settings.");
-      error.code = "INVALID_KEY";
-      throw error;
-    }
-    const error = new Error(`Gemini API Error: ${response.status} ${errorText}`.trim());
-    if (response.status === 429) {
-      error.code = "PROVIDER_RATE_LIMITED";
-      error.messageKey = "hooks.audioRecording.errorDescriptions.providerRateLimited";
-    } else if (response.status >= 500) {
-      error.code = "SERVER_ERROR";
-    }
-    throw error;
+    debugLogger.warn("Gemini transcription failed", {
+      status: response.status,
+      body: redactProviderBody(errorText),
+    });
+    // Google rejects a bad key with 400 + API_KEY_INVALID; the classifier reads that signal.
+    throw providerHttpError({
+      provider: "Gemini",
+      model: resolvedModel,
+      status: response.status,
+      body: errorText,
+      headers: response.headers,
+      surface: "transcription",
+    });
   }
 
   const data = await response.json();

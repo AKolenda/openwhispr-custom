@@ -1,8 +1,10 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { once } = require("node:events");
 const { WebSocketServer } = require("ws");
 
 const AssemblyAiStreaming = require("../../src/helpers/assemblyAiStreaming");
+const { audioRecorder } = require("./harness/audioRecorder");
 const { deferred } = require("./harness/deferred");
 
 async function withPrematureCloseServer(run) {
@@ -21,8 +23,9 @@ async function withPrematureCloseServer(run) {
 
 // `connections` collects each accepted request URL so a test can count sockets
 // and read the query the client actually sent. `onAudioFrame` reports each
-// binary frame the server receives.
-async function withBeginServer(run, { onAudioFrame } = {}) {
+// binary frame the server receives. `beginDelayMs` holds Begin back, leaving
+// the socket open before the session has begun.
+async function withBeginServer(run, { onAudioFrame, beginDelayMs = 0 } = {}) {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await new Promise((resolve) => server.once("listening", resolve));
   const connections = [];
@@ -31,11 +34,13 @@ async function withBeginServer(run, { onAudioFrame } = {}) {
     socket.on("message", (data, isBinary) => {
       if (isBinary) onAudioFrame?.(data);
     });
-    socket.send(JSON.stringify({ type: "Begin", id: "test-session" }));
+    const begin = () => socket.send(JSON.stringify({ type: "Begin", id: "test-session" }));
+    if (beginDelayMs) setTimeout(begin, beginDelayMs);
+    else begin();
   });
 
   try {
-    await run(`ws://127.0.0.1:${server.address().port}`, connections);
+    await run(`ws://127.0.0.1:${server.address().port}`, connections, server);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
@@ -188,9 +193,11 @@ const MEETING_SAMPLE_RATE = 24000;
 const frameDurationMs = (bytes) => (bytes / 2 / MEETING_SAMPLE_RATE) * 1000;
 
 // node:test has no default timeout, so the wait is bounded here: withheld audio
-// must fail the run rather than hang it.
-async function collectFrames(chunks, assertFrames) {
+// must fail the run rather than hang it. Each chunk is filled with its 1-based
+// index, so `audio` (every byte received, in order) shows loss and reordering.
+async function collectFrames(chunks, assertFrames, { whileConnecting = false } = {}) {
   const frames = [];
+  const received = [];
   let receivedBytes = 0;
   const allReceived = deferred();
   const expectedBytes = chunks.reduce((total, bytes) => total + bytes, 0);
@@ -200,14 +207,19 @@ async function collectFrames(chunks, assertFrames) {
       const streaming = new AssemblyAiStreaming();
       // The real builder is what pins the session's sample rate: do not stub it.
       dialLoopback(streaming, url);
+      const sendChunks = () =>
+        chunks.forEach((bytes, index) => streaming.sendAudio(Buffer.alloc(bytes, index + 1)));
 
       try {
-        await streaming.connect({
+        const connected = streaming.connect({
           token: "byok-key",
           mode: "byok",
           sampleRate: MEETING_SAMPLE_RATE,
         });
-        for (const bytes of chunks) streaming.sendAudio(Buffer.alloc(bytes));
+        // The socket cannot open within this tick, so these arrive while it connects.
+        if (whileConnecting) sendChunks();
+        await connected;
+        if (!whileConnecting) sendChunks();
         await Promise.race([
           allReceived.promise,
           new Promise((_, reject) =>
@@ -226,7 +238,7 @@ async function collectFrames(chunks, assertFrames) {
           /sample_rate=24000/,
           "the session must open at the meeting rate for the frame maths to mean anything"
         );
-        assertFrames(frames);
+        assertFrames(frames, Buffer.concat(received));
       } finally {
         streaming.cleanupAll();
       }
@@ -234,6 +246,7 @@ async function collectFrames(chunks, assertFrames) {
     {
       onAudioFrame: (data) => {
         frames.push(data.length);
+        received.push(data);
         receivedBytes += data.length;
         if (receivedBytes >= expectedBytes) allReceived.resolve();
       },
@@ -280,6 +293,92 @@ test("a sub-floor remainder is carried into the next frame, not dropped", async 
   });
 });
 
+test("audio sent while the socket connects arrives in order, in 50-250 ms frames", async () => {
+  // 300 ms of 10 ms chunks, all offered while the socket is still connecting —
+  // the opening words of a cold start. Sent one by one they would be 10 ms
+  // frames; sent as one they would be a 300 ms frame. AssemblyAI rejects both.
+  const chunks = Array(30).fill(480);
+  await collectFrames(
+    chunks,
+    (frames, audio) => {
+      assert.deepEqual(
+        audio,
+        Buffer.concat(chunks.map((bytes, index) => Buffer.alloc(bytes, index + 1)))
+      );
+      for (const bytes of frames) {
+        assert.ok(
+          frameDurationMs(bytes) >= 50 && frameDurationMs(bytes) <= 250,
+          `sent a ${frameDurationMs(bytes).toFixed(1)} ms frame; AssemblyAI documents 50-250 ms`
+        );
+      }
+    },
+    { whileConnecting: true }
+  );
+});
+
+test("audio held while connecting goes out ahead of audio sent once the socket opens", async () => {
+  // Begin is held back, so the socket opens before the session begins. What
+  // arrives in that gap must not overtake the opening words held before it.
+  const frames = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((value) => Buffer.alloc(1600, value));
+  const audio = audioRecorder();
+
+  await withBeginServer(
+    async (url) => {
+      const streaming = new AssemblyAiStreaming();
+      streaming.buildWebSocketUrl = () => url;
+
+      try {
+        const connected = streaming.connect({ token: "test-token" });
+        for (const frame of frames.slice(0, 3)) streaming.sendAudio(frame);
+        await once(streaming.ws, "open");
+        for (const frame of frames.slice(3, 6)) streaming.sendAudio(frame);
+        await connected;
+        for (const frame of frames.slice(6)) streaming.sendAudio(frame);
+
+        assert.deepEqual(await audio.received(9 * 1600), Buffer.concat(frames));
+      } finally {
+        streaming.cleanupAll();
+      }
+    },
+    { onAudioFrame: (data) => audio.record(data), beginDelayMs: 100 }
+  );
+});
+
+test("a client with no start in flight takes no audio", () => {
+  const streaming = new AssemblyAiStreaming();
+  assert.equal(streaming.sendAudio(Buffer.alloc(1600)), false, "an idle client held audio");
+
+  streaming.beginConnecting();
+  streaming.cleanup(); // what a closed or failed socket runs
+  assert.equal(streaming.sendAudio(Buffer.alloc(1600)), false, "an ended start held audio");
+});
+
+test("a session that has begun drops audio while its socket closes", async () => {
+  await withBeginServer(async (url) => {
+    const streaming = new AssemblyAiStreaming();
+    streaming.buildWebSocketUrl = () => url;
+
+    try {
+      await streaming.connect({ token: "test-token" });
+      streaming.ws.close(); // CLOSING until the close handshake ends the session
+
+      assert.equal(streaming.sendAudio(Buffer.alloc(1600)), false);
+    } finally {
+      streaming.cleanupAll();
+    }
+  });
+});
+
+test("audio held during a start is capped at three seconds", () => {
+  const streaming = new AssemblyAiStreaming();
+  streaming.beginConnecting();
+
+  // Five seconds of 50 ms frames at 16 kHz: the first three seconds are 60 frames.
+  const held = Array.from({ length: 100 }, () => streaming.sendAudio(Buffer.alloc(1600)));
+
+  assert.deepEqual(held, [...Array(60).fill(true), ...Array(40).fill(false)]);
+});
+
 test("a warm connection opened at another sample rate is not reused", async () => {
   await withBeginServer(async (url, connections) => {
     const streaming = new AssemblyAiStreaming();
@@ -314,6 +413,166 @@ test("a warm connection opened at another sample rate is not reused", async () =
       await streaming.connect(options);
 
       assert.equal(connections.length, 1, "same rate rides the warm socket");
+    } finally {
+      streaming.cleanupAll();
+    }
+  });
+});
+
+test("warm connection closes automatically after idle timeout and does not re-warm", async () => {
+  await withBeginServer(async (url, connections) => {
+    const streaming = new AssemblyAiStreaming();
+    dialLoopback(streaming, url);
+
+    try {
+      await streaming.warmup({ token: "test-token", idleTimeoutMs: 50 });
+      assert.equal(streaming.hasWarmConnection(), true);
+      assert.notEqual(streaming.keepAliveInterval, null);
+
+      // Wait past the idle timeout
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      assert.equal(streaming.hasWarmConnection(), false);
+      assert.equal(streaming.warmConnection, null);
+      assert.equal(streaming.rewarmTimer, null);
+      assert.equal(streaming.keepAliveInterval, null);
+      // Sockets opened should remain 1 (no re-warm opened a 2nd socket)
+      assert.equal(connections.length, 1);
+    } finally {
+      streaming.cleanupAll();
+    }
+  });
+});
+
+test("using warm connection cancels the idle timeout", async () => {
+  await withBeginServer(async (url) => {
+    const streaming = new AssemblyAiStreaming();
+    dialLoopback(streaming, url);
+
+    try {
+      await streaming.warmup({ token: "test-token", idleTimeoutMs: 60 });
+      assert.equal(streaming.hasWarmConnection(), true);
+
+      // Connect (uses the warm connection)
+      await streaming.connect({ token: "test-token" });
+      assert.equal(streaming.isConnected, true);
+      assert.equal(streaming.warmIdleTimer, null);
+
+      // Wait past what would have been the warm idle timeout
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      // Active dictation session remains alive
+      assert.equal(streaming.isConnected, true);
+      assert.notEqual(streaming.ws, null);
+    } finally {
+      streaming.cleanupAll();
+    }
+  });
+});
+
+test("warmup refreshes the idle timeout when connection is already warm", async () => {
+  await withBeginServer(async (url) => {
+    const streaming = new AssemblyAiStreaming();
+    dialLoopback(streaming, url);
+
+    try {
+      await streaming.warmup({ token: "test-token", idleTimeoutMs: 80 });
+      assert.equal(streaming.hasWarmConnection(), true);
+
+      // Wait 40ms, then call warmup again to refresh the timer
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      await streaming.warmup({ token: "test-token", idleTimeoutMs: 80 });
+      assert.equal(streaming.hasWarmConnection(), true);
+
+      // At 60ms after refresh (100ms total from start, past original 80ms), still warm
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      assert.equal(streaming.hasWarmConnection(), true);
+
+      // At 50ms more (110ms after refresh), should have idled out
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(streaming.hasWarmConnection(), false);
+    } finally {
+      streaming.cleanupAll();
+    }
+  });
+});
+
+test("connect cold-starts cleanly after warm connection idles out", async () => {
+  await withBeginServer(async (url, connections) => {
+    const streaming = new AssemblyAiStreaming();
+    dialLoopback(streaming, url);
+
+    try {
+      await streaming.warmup({ token: "test-token", idleTimeoutMs: 50 });
+      assert.equal(streaming.hasWarmConnection(), true);
+
+      // Wait for idle timeout to close the warm connection
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(streaming.hasWarmConnection(), false);
+
+      // Connect now performs a cold start
+      await streaming.connect({ token: "test-token" });
+      assert.equal(streaming.isConnected, true);
+      assert.equal(connections.length, 2, "second socket opened for cold start");
+    } finally {
+      streaming.cleanupAll();
+    }
+  });
+});
+
+test("resetWarmIdleTimer resets the idle timer expiration", async () => {
+  await withBeginServer(async (url) => {
+    const streaming = new AssemblyAiStreaming();
+    dialLoopback(streaming, url);
+
+    try {
+      await streaming.warmup({ token: "test-token", idleTimeoutMs: 80 });
+      assert.equal(streaming.hasWarmConnection(), true);
+
+      // At 40ms, explicitly reset timer with 80ms
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      streaming.resetWarmIdleTimer(80);
+
+      // At 60ms after reset (100ms total, past original 80ms), still warm
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      assert.equal(streaming.hasWarmConnection(), true);
+
+      // At 50ms more, idle timeout fires
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(streaming.hasWarmConnection(), false);
+    } finally {
+      streaming.cleanupAll();
+    }
+  });
+});
+
+test("server-side warm close preserves the original idle deadline and default timeout", async () => {
+  await withBeginServer(async (url, _connections, server) => {
+    const streaming = new AssemblyAiStreaming({ warmIdleTimeoutMs: 5000 });
+    dialLoopback(streaming, url);
+
+    try {
+      await streaming.warmup({ token: "test-token", idleTimeoutMs: 120 });
+      const originalDeadline = streaming._warmIdle.expiresAt;
+      assert.ok(originalDeadline > Date.now());
+
+      // Simulate server dropping the warm socket partway through the idle window.
+      const closed = new Promise((resolve) => streaming.warmConnection.once("close", resolve));
+      const [serverSocket] = server.clients;
+      serverSocket.close(1001);
+      await closed;
+
+      // Saved options carry the original deadline so a scheduled re-warm cannot reset the window.
+      assert.equal(streaming.warmConnectionOptions._warmIdleDeadline, originalDeadline);
+      assert.equal(streaming.warmIdleTimeoutMs, 5000);
+      assert.notEqual(streaming.rewarmTimer, null);
+
+      // Once the original deadline passes, a direct re-warm attempt is suppressed.
+      await new Promise((resolve) => setTimeout(resolve, 140));
+      clearTimeout(streaming.rewarmTimer);
+      streaming.rewarmTimer = null;
+      streaming.scheduleRewarm();
+      assert.equal(streaming.rewarmTimer, null);
     } finally {
       streaming.cleanupAll();
     }

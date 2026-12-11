@@ -1,3 +1,4 @@
+import { useRegistryVersion } from "../../hooks/useRegistryVersion";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/react/shallow";
@@ -19,8 +20,10 @@ import {
   selectIsCloudTranslationMode,
 } from "../../stores/settingsStore";
 import { usePolicySnapshot } from "../../hooks/usePolicy";
+import { useManagedScopeResolution } from "../../stores/enterpriseIdentityStore";
+import { getCleanupLanguageContext } from "../../utils/chineseScript";
 import { getLanguageLabel } from "../../utils/languageSupport";
-import { getDictionaryHintWords } from "../../utils/snippets";
+import { getLlmDictionaryWords } from "../../utils/snippets";
 import { resolveDictationAgentInference } from "../../helpers/dictationAgentInference";
 import { resolveDictationTranslationInference } from "../../helpers/dictationTranslationInference";
 
@@ -52,6 +55,7 @@ const PROVIDER_CONFIG: Record<string, ProviderConfig> = {
 };
 
 export default function PromptStudio({ className = "", kind = "cleanup" }: PromptStudioProps) {
+  useRegistryVersion();
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState<"current" | "edit" | "test">("current");
   const [testText, setTestText] = useState(() =>
@@ -68,6 +72,10 @@ export default function PromptStudio({ className = "", kind = "cleanup" }: Promp
   const { alertDialog, showAlertDialog, hideAlertDialog } = useDialogs();
   const { agentName } = useAgentName();
   const policyState = usePolicySnapshot();
+  const enterpriseSetupMode = useSettingsStore((s) => s.enterpriseSetupMode);
+  const managedCleanup = useManagedScopeResolution("dictationCleanup", enterpriseSetupMode);
+  const managedAgent = useManagedScopeResolution("dictationAgent", enterpriseSetupMode);
+  const managedTranslation = useManagedScopeResolution("dictationTranslation", enterpriseSetupMode);
   const effectiveSettings = useSettingsStore(
     useShallow((settings) => selectPolicyEffectiveSettings(settings, policyState))
   );
@@ -75,7 +83,8 @@ export default function PromptStudio({ className = "", kind = "cleanup" }: Promp
 
   const isCloudMode = selectIsCloudCleanupMode(effectiveSettings);
   const useCleanupModel = effectiveSettings.useCleanupModel;
-  const cleanupModel = effectiveSettings.cleanupModel;
+  const cleanupModel =
+    managedCleanup.kind === "managed" ? managedCleanup.model : effectiveSettings.cleanupModel;
 
   const isCloudDictationAgent = selectIsCloudDictationAgentMode(effectiveSettings);
   const useDictationAgent = effectiveSettings.useDictationAgent;
@@ -165,7 +174,9 @@ export default function PromptStudio({ className = "", kind = "cleanup" }: Promp
               systemPrompt: resolvePrompt("translate", {
                 agentName,
                 targetLanguageLabel: getLanguageLabel(translationTargetLanguage),
-                customDictionary: getDictionaryHintWords(effectiveSettings),
+                customDictionary: getLlmDictionaryWords(effectiveSettings, {
+                  includeTriggers: true,
+                }),
                 uiLanguage,
               }),
             }
@@ -205,7 +216,7 @@ export default function PromptStudio({ className = "", kind = "cleanup" }: Promp
             systemPrompt: resolvePrompt("dictationAgent", {
               agentName,
               language: settings.preferredLanguage,
-              customDictionary: getDictionaryHintWords(settings),
+              customDictionary: getLlmDictionaryWords(settings, { includeTriggers: true }),
               uiLanguage,
             }),
           });
@@ -238,12 +249,12 @@ export default function PromptStudio({ className = "", kind = "cleanup" }: Promp
         return;
       }
 
-      if (!isCloudMode && !cleanupModel) {
+      if (!isCloudMode && managedCleanup.kind === "manual" && !cleanupModel) {
         setTestResult(t("promptStudio.test.noModelSelected"));
         return;
       }
 
-      if (!isCloudMode) {
+      if (!isCloudMode && managedCleanup.kind === "manual") {
         const providerConfig = PROVIDER_CONFIG[cleanupProvider] || {
           label: cleanupProvider.charAt(0).toUpperCase() + cleanupProvider.slice(1),
         };
@@ -267,11 +278,17 @@ export default function PromptStudio({ className = "", kind = "cleanup" }: Promp
       const modelToUse = isCloudMode ? cleanupModel || "auto" : cleanupModel;
 
       const previous = customPrompt;
-      setCustomPrompt(kind, editedPrompt);
+      setCustomPrompt(kind, editedPrompt === defaultPrompt ? "" : editedPrompt);
       try {
         const result = await ReasoningService.processText(testText, modelToUse, agentName, {
           inferenceScope: "dictationCleanup",
+          ...getCleanupLanguageContext(
+            effectiveSettings.preferredLanguage,
+            effectiveSettings.chineseScriptPreference
+          ),
+          requireCompleteOutput: true,
           disableThinking: effectiveSettings.cleanupDisableThinking,
+          reasoningEffort: effectiveSettings.cleanupReasoningEffort,
         });
         setTestResult(result);
       } finally {
@@ -291,7 +308,6 @@ export default function PromptStudio({ className = "", kind = "cleanup" }: Promp
     }
   };
 
-  const isAgentAddressed = testText.toLowerCase().includes(agentName.toLowerCase());
   const isCustomPrompt = customPrompt.length > 0;
   const currentPrompt = customPrompt || defaultPrompt;
 
@@ -389,11 +405,7 @@ export default function PromptStudio({ className = "", kind = "cleanup" }: Promp
                 <span className="font-medium text-warning">
                   {t("promptStudio.edit.cautionLabel")}
                 </span>{" "}
-                {t("promptStudio.edit.cautionTextPrefix")}{" "}
-                <code dir="ltr" className="text-xs bg-muted/50 px-1 py-0.5 rounded font-mono">
-                  {"{{agentName}}"}
-                </code>{" "}
-                {t("promptStudio.edit.cautionTextSuffix")}
+                {t("promptStudio.edit.cautionTextPrefix")}
               </p>
             </div>
 
@@ -406,12 +418,6 @@ export default function PromptStudio({ className = "", kind = "cleanup" }: Promp
                 className="font-mono text-xs leading-relaxed"
                 placeholder={t("promptStudio.edit.placeholder")}
               />
-              <p className="text-xs text-muted-foreground/70 mt-2">
-                {t("promptStudio.edit.agentNameLabel")}{" "}
-                <span dir="auto" className="font-medium text-foreground">
-                  {agentName}
-                </span>
-              </p>
             </div>
 
             <div className="px-5 py-4">
@@ -439,9 +445,13 @@ export default function PromptStudio({ className = "", kind = "cleanup" }: Promp
                 ? isCloudDictationAgent
                 : isCloudMode;
             const testModel = isTranslate
-              ? translationModel
+              ? managedTranslation.kind === "managed"
+                ? managedTranslation.model
+                : translationModel
               : isAgent
-                ? dictationAgentModel
+                ? managedAgent.kind === "managed"
+                  ? managedAgent.model
+                  : dictationAgentModel
                 : cleanupModel;
             const agentDisplayProvider = isAgent
               ? resolveDictationAgentInference(
@@ -450,6 +460,7 @@ export default function PromptStudio({ className = "", kind = "cleanup" }: Promp
                     dictationAgentMode,
                     dictationAgentProvider,
                     dictationAgentModel,
+                    enterpriseSetupMode,
                   },
                   { isCloudAgent: isCloudDictationAgent }
                 ).displayProvider
@@ -459,15 +470,22 @@ export default function PromptStudio({ className = "", kind = "cleanup" }: Promp
                   {
                     translationMode,
                     translationProvider,
+                    enterpriseSetupMode,
                   },
                   { isCloudTranslation }
                 ).displayProvider
               : "";
+            const cleanupDisplayProvider =
+              managedCleanup.kind === "managed"
+                ? managedCleanup.provider
+                : managedCleanup.kind === "error"
+                  ? "enterprise"
+                  : "";
             const scopeProvider = isTranslate
               ? translationDisplayProvider
               : isAgent
                 ? agentDisplayProvider
-                : "";
+                : cleanupDisplayProvider;
             const testProvider =
               isAgent || isTranslate
                 ? scopeProvider
@@ -535,14 +553,14 @@ export default function PromptStudio({ className = "", kind = "cleanup" }: Promp
                     {testText && (
                       <span
                         className={`text-xs font-medium uppercase tracking-wider px-1.5 py-px rounded ${
-                          isTranslate || isAgent || isAgentAddressed
+                          isTranslate || isAgent
                             ? "bg-primary/10 text-primary dark:bg-primary/15"
                             : "bg-muted text-muted-foreground"
                         }`}
                       >
                         {isTranslate
                           ? t("promptStudio.test.translation")
-                          : isAgent || isAgentAddressed
+                          : isAgent
                             ? t("promptStudio.test.instruction")
                             : t("promptStudio.test.cleanup")}
                       </span>
@@ -556,14 +574,11 @@ export default function PromptStudio({ className = "", kind = "cleanup" }: Promp
                     className="text-xs"
                     placeholder={t("promptStudio.test.inputPlaceholder")}
                   />
-                  {/* The agent tab always runs the agent prompt, addressed or not. */}
-                  {!isAgent && (
+                  {isTranslate && (
                     <p className="text-xs text-muted-foreground/70 mt-1.5">
-                      {isTranslate
-                        ? t("promptStudio.test.translateHint", {
-                            language: getLanguageLabel(translationTargetLanguage),
-                          })
-                        : t("promptStudio.test.addressHint", { agentName })}
+                      {t("promptStudio.test.translateHint", {
+                        language: getLanguageLabel(translationTargetLanguage),
+                      })}
                     </p>
                   )}
                 </div>
@@ -593,8 +608,8 @@ export default function PromptStudio({ className = "", kind = "cleanup" }: Promp
                       <Button
                         onClick={() => copyText(testResult)}
                         variant="ghost"
-                        size="sm"
-                        className="h-6 px-1.5"
+                        size="icon"
+                        className="h-6 w-7"
                       >
                         <Copy className="w-3 h-3 text-muted-foreground" />
                       </Button>
