@@ -1262,6 +1262,7 @@ export interface SettingsState
   cleanupMode: InferenceMode;
   cleanupRemoteUrl: string;
   keepLocalModelLoaded: boolean;
+  openaiCleanupServiceTier: OpenAiServiceTier;
 
   meetingTranscriptionMode: InferenceMode;
   meetingUseLocalWhisper: boolean;
@@ -1384,6 +1385,7 @@ export interface SettingsState
   setCleanupMode: (mode: InferenceMode) => void;
   setCleanupRemoteUrl: (url: string) => void;
   setKeepLocalModelLoaded: (value: boolean) => void;
+  setOpenaiCleanupServiceTier: (tier: OpenAiServiceTier) => void;
 
   setMeetingTranscriptionMode: (mode: InferenceMode) => void;
   setMeetingUseLocalWhisper: (value: boolean) => void;
@@ -1622,6 +1624,12 @@ export interface SettingsState
   ) => void;
   updateApiKeys: (keys: Partial<ApiKeySettings>) => void;
   updateChatAgentSettings: (settings: Partial<ChatAgentSettings>) => void;
+}
+
+/** OpenAI's processing tier for dictation cleanup; "priority" answers faster at a higher price. */
+export type OpenAiServiceTier = "default" | "priority";
+function normalizeOpenAiServiceTier(value: unknown): OpenAiServiceTier {
+  return value === "priority" ? "priority" : "default";
 }
 
 function createStringSetter(key: string) {
@@ -2131,6 +2139,9 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
   })(),
   cleanupRemoteUrl: readString("cleanupRemoteUrl", ""),
   keepLocalModelLoaded: readBoolean("keepLocalModelLoaded", false),
+  openaiCleanupServiceTier: normalizeOpenAiServiceTier(
+    readString("openaiCleanupServiceTier", "default")
+  ),
 
   meetingTranscriptionMode: (() => {
     const v = readString("meetingTranscriptionMode", "openwhispr");
@@ -2238,6 +2249,8 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
   setCleanupMode: createStringSetter("cleanupMode") as (mode: InferenceMode) => void,
   setCleanupRemoteUrl: createStringSetter("cleanupRemoteUrl"),
   setKeepLocalModelLoaded: createBooleanSetter("keepLocalModelLoaded"),
+  setOpenaiCleanupServiceTier: (tier) =>
+    createStringSetter("openaiCleanupServiceTier")(normalizeOpenAiServiceTier(tier)),
 
   setMeetingTranscriptionMode: createStringSetter("meetingTranscriptionMode") as (
     mode: InferenceMode

@@ -11,6 +11,7 @@ import {
 } from "../stores/enterpriseIdentityStore.ts";
 import { selfHostedSttRequest } from "./selfHostedSttHeaders.js";
 import i18n from "../i18n";
+import { prewarmCleanupConnection } from "../services/ai/cleanupPreconnect";
 import ReasoningService from "../services/ReasoningService";
 import {
   EMPTY_OUTPUT_MESSAGE_KEY,
@@ -347,6 +348,16 @@ const cleanupFailureFromError = (error) => ({
   ...(error?.copyCommand ? { copyCommand: error.copyCommand } : {}),
   ...(error?.technicalDetails ? { technicalDetails: error.technicalDetails } : {}),
 });
+
+// Provider failures that recur on every request until the user fixes the account or key.
+const ACCOUNT_FAILURE_CODES = new Set([
+  PROVIDER_ERROR_CODES.AUTH_FAILED,
+  PROVIDER_ERROR_CODES.ACCESS_DENIED,
+  PROVIDER_ERROR_CODES.QUOTA_EXHAUSTED,
+  PROVIDER_ERROR_CODES.RATE_LIMITED,
+  PROVIDER_ERROR_CODES.MODEL_NOT_FOUND,
+  PROVIDER_ERROR_CODES.KEY_MISSING,
+]);
 
 const cloudSignInRequiredError = () => {
   const err = new Error(
@@ -1847,6 +1858,8 @@ class AudioManager {
       }
 
       this._recordingOwner = sameOwner;
+      // The cleanup host's handshake runs while the user speaks.
+      prewarmCleanupConnection(getSettings());
       const activationGeneration = this._activationCaptureGeneration ?? 0;
       if (
         !sameOwner() ||
@@ -6078,6 +6091,8 @@ class AudioManager {
 
       this.stopRequestedDuringStreamingStart = false;
       this._recordingOwner = sameOwner;
+      // The cleanup host's handshake runs while the user speaks.
+      prewarmCleanupConnection(getSettings());
       const activationGeneration = this._activationCaptureGeneration ?? 0;
       if (
         !sameOwner() ||
@@ -7506,7 +7521,15 @@ class AudioManager {
       const outcome = transcriptionFailureOutcome(error);
       // A transcript the fallback produced before a later step failed is
       // reported and kept like the batch pipeline's.
-      if (!failoverReason && outcome.report && !error.transcript) return;
+      // An account problem (no credit, rejected key, rate limit) is reported
+      // even then: it would fail every dictation, not just a silent one.
+      if (
+        !failoverReason &&
+        outcome.report &&
+        !error.transcript &&
+        !ACCOUNT_FAILURE_CODES.has(error.code)
+      )
+        return;
       failureReport = limitRefusalReport(
         outcome.report,
         outcome.keepAudio && fallbackBlob?.size > 0

@@ -78,6 +78,8 @@ export default function InferenceConfigEditor({
   );
   const isSignedIn = useSettingsStore((s) => s.isSignedIn);
   const routingApiKey = useSettingsStore((s) => s.openrouterApiKey);
+  const openaiCleanupServiceTier = useSettingsStore((s) => s.openaiCleanupServiceTier);
+  const setOpenaiCleanupServiceTier = useSettingsStore((s) => s.setOpenaiCleanupServiceTier);
   const keepLocalModelLoaded = useSettingsStore((s) => s.keepLocalModelLoaded);
   const setKeepLocalModelLoaded = useSettingsStore((s) => s.setKeepLocalModelLoaded);
   const enterpriseSetupMode = useSettingsStore((s) => s.enterpriseSetupMode);
@@ -416,6 +418,43 @@ export default function InferenceConfigEditor({
           </Select>
         </div>
       )}
+
+      {scope === "dictationCleanup" &&
+        effectiveMode === "providers" &&
+        config.provider === "openai" &&
+        config.model && (
+          <div className="flex items-start justify-between gap-3 pt-1">
+            <div className="flex-1 min-w-0">
+              <h4 className="text-sm font-medium text-foreground">
+                {t("reasoning.serviceTier.title")}
+              </h4>
+              <p className="text-xs text-muted-foreground">
+                {t("reasoning.serviceTier.description")}
+              </p>
+            </div>
+            <Select
+              value={openaiCleanupServiceTier}
+              onValueChange={(value) =>
+                setOpenaiCleanupServiceTier(value === "priority" ? "priority" : "default")
+              }
+            >
+              <SelectTrigger className="h-7 w-44 shrink-0 text-xs rounded-lg px-2.5 [&>svg]:h-3 [&>svg]:w-3">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {(["default", "priority"] as const).map((tier) => (
+                  <SelectItem
+                    key={tier}
+                    value={tier}
+                    className="text-xs py-1.5 ps-2.5 pe-7 rounded-md"
+                  >
+                    {t(`reasoning.serviceTier.options.${tier}`)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
 
       {effectiveMode === "local" && (
         <div className="flex items-start justify-between gap-3 pt-1">

@@ -1,6 +1,6 @@
 {
   "extends": "./electron-builder.json",
-  "artifactName": "OpenWhispr-1.10.2-upstream-escape-v8-${arch}-Setup.${ext}",
+  "artifactName": "OpenWhispr-1.12.5-upstream-escape-v9-${arch}-Setup.${ext}",
   "win": {
     "target": [
       {
@@ -8,12 +8,14 @@
         "arch": ["x64"]
       }
     ],
-    "azureSignOptions": null
+    "azureSignOptions": null,
+    "forceCodeSigning": false
   },
   "nsis": {
     "deleteAppDataOnUninstall": false
   },
   "extraMetadata": {
-    "openwhisprCommunityBuild": "upstream-provider-picker-escape-dictionary-xai-8"
+    "windowsTrayIdentity": true,
+    "openwhisprCommunityBuild": "upstream-provider-picker-escape-dictionary-xai-9"
   }
 }

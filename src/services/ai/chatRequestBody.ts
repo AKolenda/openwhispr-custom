@@ -235,6 +235,7 @@ const STRIPPABLE_SHAPED_PARAMS = [
   "thinking",
   "think",
   "temperature",
+  "service_tier",
 ] as const;
 
 /**

@@ -119,6 +119,9 @@ async function mountWindow(t, { platform } = {}) {
     return () => {};
   };
   happyWindow.electronAPI = {
+    // Escape cancels a take, as with the custom build's Escape protection off.
+    getEscapeCancelsDictation: async () => true,
+    onEscapeCancelsDictationChanged: () => () => {},
     agentWindowReady() {},
     agentWindowRequestStarted: () => {
       main.requestsStarted += 1;

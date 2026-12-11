@@ -830,6 +830,14 @@
         "max": "Máximo"
       }
     },
+    "serviceTier": {
+      "title": "Nível de serviço da OpenAI",
+      "description": "Priority responde mais rápido e custa mais por token.",
+      "options": {
+        "default": "Padrão",
+        "priority": "Priority"
+      }
+    },
     "getApiKey": "Obter chave API ->",
     "selectModel": "Selecionar modelo",
     "availableModels": "Modelos disponíveis",

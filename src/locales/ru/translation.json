@@ -866,6 +866,14 @@
         "max": "Максимальная"
       }
     },
+    "serviceTier": {
+      "title": "Уровень обслуживания OpenAI",
+      "description": "Priority отвечает быстрее и стоит дороже за токен.",
+      "options": {
+        "default": "По умолчанию",
+        "priority": "Priority"
+      }
+    },
     "getApiKey": "Получить API-ключ ->",
     "selectModel": "Выберите модель",
     "availableModels": "Доступные модели",

@@ -866,6 +866,14 @@
         "max": "Max"
       }
     },
+    "serviceTier": {
+      "title": "OpenAI service tier",
+      "description": "Priority answers faster and costs more per token.",
+      "options": {
+        "default": "Default",
+        "priority": "Priority"
+      }
+    },
     "getApiKey": "Get your API key ->",
     "selectModel": "Select Model",
     "availableModels": "Available Models",

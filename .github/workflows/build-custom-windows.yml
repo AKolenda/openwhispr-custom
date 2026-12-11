@@ -65,8 +65,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
-      - name: Download nircmd.exe
-        run: node scripts/download-nircmd.js
+      - name: Download whisper VAD and diarization models
+        run: |
+          node scripts/download-whisper-vad-model.js
+          node scripts/download-diarization-models.js --output-dir resources/bin/diarization-models
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
@@ -80,11 +82,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
-      - name: Compile windows-mic-listener.exe
-        shell: cmd
+      - name: Download Windows mic listener and system audio helper
         run: |
-          if not exist resources\bin mkdir resources\bin
-          cl /O2 /nologo resources\windows-mic-listener.c /Fe:resources\bin\windows-mic-listener.exe ole32.lib oleaut32.lib
+          node scripts/download-windows-mic-listener.js
+          node scripts/download-windows-system-audio-helper.js
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
 
       - name: Create runtime env
         shell: bash
@@ -115,17 +118,17 @@ jobs:
       - name: Create checksum
         shell: pwsh
         run: |
-          $installer = Get-Item "dist/OpenWhispr-1.10.2-upstream-escape-v8-x64-Setup.exe"
+          $installer = Get-Item "dist/OpenWhispr-1.12.5-upstream-escape-v9-x64-Setup.exe"
           $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
           Set-Content -Encoding ascii "$($installer.FullName).sha256" "$hash  $($installer.Name)"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: OpenWhispr-1.10.2-custom-Windows-x64
+          name: OpenWhispr-1.12.5-custom-Windows-x64
           path: |
-            dist/OpenWhispr-1.10.2-upstream-escape-v8-x64-Setup.exe
-            dist/OpenWhispr-1.10.2-upstream-escape-v8-x64-Setup.exe.sha256
+            dist/OpenWhispr-1.12.5-upstream-escape-v9-x64-Setup.exe
+            dist/OpenWhispr-1.12.5-upstream-escape-v9-x64-Setup.exe.sha256
           if-no-files-found: error
           retention-days: 30
 
@@ -134,14 +137,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "custom-v1.10.2-r8"
+          $tag = "custom-v1.12.5-r9"
           $files = @(
-            "dist/OpenWhispr-1.10.2-upstream-escape-v8-x64-Setup.exe",
-            "dist/OpenWhispr-1.10.2-upstream-escape-v8-x64-Setup.exe.sha256"
+            "dist/OpenWhispr-1.12.5-upstream-escape-v9-x64-Setup.exe",
+            "dist/OpenWhispr-1.12.5-upstream-escape-v9-x64-Setup.exe.sha256"
           )
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag @files --clobber
           } else {
-            gh release create $tag @files --title "OpenWhispr 1.10.2 custom Windows build r8" --notes-file CUSTOM-BUILD.md
+            gh release create $tag @files --title "OpenWhispr 1.12.5 custom Windows build r9" --notes-file CUSTOM-BUILD.md
           }

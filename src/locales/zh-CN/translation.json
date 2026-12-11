@@ -866,6 +866,14 @@
         "max": "最大"
       }
     },
+    "serviceTier": {
+      "title": "OpenAI 服务等级",
+      "description": "Priority 响应更快，但每个 token 的费用更高。",
+      "options": {
+        "default": "默认",
+        "priority": "Priority"
+      }
+    },
     "getApiKey": "获取你的 API Key ->",
     "selectModel": "选择模型",
     "availableModels": "可用模型",

@@ -531,6 +531,14 @@
         "max": "أقصى"
       }
     },
+    "serviceTier": {
+      "title": "مستوى خدمة OpenAI",
+      "description": "يستجيب Priority بشكل أسرع وتكلفته أعلى لكل رمز.",
+      "options": {
+        "default": "افتراضي",
+        "priority": "Priority"
+      }
+    },
     "getApiKey": "احصل على مفتاح API الخاص بك ←",
     "selectModel": "تحديد النموذج",
     "availableModels": "النماذج المتاحة",

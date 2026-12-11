@@ -866,6 +866,14 @@
         "max": "Maximum"
       }
     },
+    "serviceTier": {
+      "title": "Niveau de service OpenAI",
+      "description": "Priority répond plus vite et coûte plus cher par jeton.",
+      "options": {
+        "default": "Par défaut",
+        "priority": "Priority"
+      }
+    },
     "getApiKey": "Obtenir la clé API ->",
     "selectModel": "Sélectionner un modèle",
     "availableModels": "Modèles disponibles",

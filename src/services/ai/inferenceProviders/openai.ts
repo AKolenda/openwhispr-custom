@@ -169,6 +169,23 @@ async function detectServerType(base: string): Promise<void> {
   }
 }
 
+// A cleanup reply is a rewrite of the transcript, so with no hidden reasoning
+// its length tracks the input. Estimated conservatively (ASCII at 3 chars per
+// token, anything else at 1.5 tokens per character) so a long or non-Latin
+// dictation is never cut short; a reply that still hits the cap is re-sent
+// with the full allowance.
+const CLEANUP_MIN_OUTPUT_TOKENS = 512;
+export function cleanupOutputTokenCap(text: string): number {
+  let ascii = 0;
+  let other = 0;
+  for (const char of text) {
+    if (char.charCodeAt(0) < 128) ascii += 1;
+    else other += 1;
+  }
+  const estimatedInputTokens = Math.ceil(ascii / 3 + other * 1.5);
+  return Math.max(CLEANUP_MIN_OUTPUT_TOKENS, Math.ceil(estimatedInputTokens * 1.5) + 64);
+}
+
 export const openaiProvider: InferenceProvider = {
   id: "openai",
   supportsImages: true,
@@ -278,9 +295,21 @@ export const openaiProvider: InferenceProvider = {
     // unknown id (fine-tune, proxy) may reject a cap above its output limit.
     const hasReasoningRoom =
       !isCustomEndpoint && getCloudModel(model)?.supportsTemperature === false;
+    const isCleanup = config.inferenceScope === "dictationCleanup";
+    const responsesEffort = responsesReasoningEffort(model, resolvedProvider, config, openAiBase);
+    // Without reasoning, a cleanup needs room for its rewrite only; the 25k
+    // reasoning allowance stays for every other effort.
+    let cleanupOutputCap =
+      isCleanup && hasReasoningRoom && !config.maxTokens && responsesEffort === "none"
+        ? cleanupOutputTokenCap(text)
+        : null;
+    const serviceTier =
+      isCleanup && !isCustomEndpoint && getSettings().openaiCleanupServiceTier === "priority"
+        ? "priority"
+        : null;
 
     const retryStrategy = createApiRetryStrategy();
-    const { response, base: responseBase } = await withRetry(async () => {
+    const sendRequest = () => withRetry(async () => {
       let lastError: Error | null = null;
       let lastRetryableError: Error | null = null;
       let firstBaseNotFound: Error | null = null;
@@ -308,21 +337,29 @@ export const openaiProvider: InferenceProvider = {
             );
           // A known endpoint host knows its own request shape better than the model id does.
           const apiConfig = dialect ?? getOpenAiApiConfig(model, resolvedProvider);
-          const maxTokens = hasReasoningRoom
-            ? Math.max(requestedMaxTokens, REASONING_MODEL_MIN_OUTPUT_TOKENS)
-            : requestedMaxTokens;
+          const maxTokens =
+            cleanupOutputCap ??
+            (hasReasoningRoom
+              ? Math.max(requestedMaxTokens, REASONING_MODEL_MIN_OUTPUT_TOKENS)
+              : requestedMaxTokens);
 
           const requestBody: Record<string, unknown> = { model };
 
           if (type === "responses") {
-            requestBody.input = buildMessages(type);
+            if (isCustomEndpoint) {
+              requestBody.input = buildMessages(type);
+            } else {
+              // OpenAI takes the fixed prompt as `instructions`, ahead of the input.
+              const [, userMessage] = buildMessages(type);
+              requestBody.instructions = systemPrompt;
+              requestBody.input = imageDataUrl ? [userMessage] : userContent;
+            }
             requestBody.store = false;
             requestBody.max_output_tokens = maxTokens;
             if (apiConfig.supportsTemperature) {
               requestBody.temperature = config.temperature ?? (config.systemPrompt ? 0.3 : 0);
             }
-            const effort = responsesReasoningEffort(model, resolvedProvider, config, openAiBase);
-            if (effort) requestBody.reasoning = { effort };
+            if (responsesEffort) requestBody.reasoning = { effort: responsesEffort };
           } else {
             requestBody.messages = buildMessages(type);
             applyChatCompletionsParams(requestBody, {
@@ -333,6 +370,7 @@ export const openaiProvider: InferenceProvider = {
               maxTokens,
             });
           }
+          if (serviceTier) requestBody.service_tier = serviceTier;
 
           const send = (body: string, signal: AbortSignal) =>
             fetch(endpoint, {
@@ -446,6 +484,16 @@ export const openaiProvider: InferenceProvider = {
       // attempted exactly once.
       throw asProviderError(error, errorContext);
     });
+
+    let { response, base: responseBase } = await sendRequest();
+    const hitOutputCap = (reply: any) =>
+      reply?.incomplete_details?.reason === "max_output_tokens" ||
+      reply?.choices?.some((choice: any) => isTruncatedFinishReason(choice?.finish_reason));
+    if (cleanupOutputCap !== null && hitOutputCap(response)) {
+      logger.logReasoning("OPENAI_CLEANUP_CAP_RETRY", { model, cap: cleanupOutputCap });
+      cleanupOutputCap = null;
+      ({ response, base: responseBase } = await sendRequest());
+    }
 
     const isResponsesApi = Array.isArray(response?.output);
     const isChatCompletions = Array.isArray(response?.choices);

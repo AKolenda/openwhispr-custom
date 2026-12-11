@@ -866,6 +866,14 @@
         "max": "最大"
       }
     },
+    "serviceTier": {
+      "title": "OpenAI サービスティア",
+      "description": "Priority は応答が速い代わりに、トークンあたりの料金が高くなります。",
+      "options": {
+        "default": "デフォルト",
+        "priority": "Priority"
+      }
+    },
     "getApiKey": "API キーを取得 ->",
     "selectModel": "モデルを選択",
     "availableModels": "利用可能なモデル",
