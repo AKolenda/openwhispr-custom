@@ -107,6 +107,8 @@ const EXPECTED_NATIVE_FIELD_DIRECTIONS = {
   "src/components/MeetingNotificationFolderPicker.tsx": ["auto", "auto"],
   "src/components/ReferralDashboard.tsx": ["ltr"],
   "src/components/SettingsPage.tsx": ["inherit"],
+  // The custom build's routing: the fallback checkbox, then two numeric price caps.
+  "src/components/settings/OpenRouterRoutingSettings.tsx": ["inherit", "ltr", "ltr"],
   // The agent's typed request: prose in any script.
   "src/components/agent/AgentComposer.tsx": ["auto"],
   // An answer card's title and message: prose in any script.

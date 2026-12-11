@@ -283,7 +283,9 @@ test("dictionary deltas carry the database account through token rotation and si
         onDatabaseScope = callback;
         return () => {};
       },
-      getDictionary: async () => ["OpenWhispr"],
+      // The custom build keeps the default agent name out of the dictionary,
+      // so a stored copy would add a startup delta of its own.
+      getDictionary: async () => [],
       getSnippets: async () => [],
       applyDictionaryChanges: (_changes, owner) => {
         owners.push(owner);

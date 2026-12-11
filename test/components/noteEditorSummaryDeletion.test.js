@@ -143,7 +143,8 @@ function baseProps(enhancement) {
 async function loadNoteEditor(t, permission, options = {}) {
   const events = {};
   installBrowserGlobals(t, {
-    initialStorage: { customDictionary: '["OpenWhispr"]', ...options.initialStorage },
+    // The custom build keeps the default agent name out of the dictionary.
+    initialStorage: { customDictionary: "[]", ...options.initialStorage },
     window: {
       addEventListener: (name, callback) => {
         events[name] = callback;

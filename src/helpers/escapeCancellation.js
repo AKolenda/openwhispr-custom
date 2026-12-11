@@ -27,6 +27,8 @@ function createEscapeCancellationController({
 }) {
   let enabled = readEnabled(fs, filename, warn);
   let requested = null;
+  // Whether OpenWhispr currently holds the cancel slot.
+  let active = false;
   let revision = 0;
   let queue = Promise.resolve();
 
@@ -47,15 +49,23 @@ function createEscapeCancellationController({
     }
   }
 
-  async function reconcile() {
-    // Unregister, not merely ignore: when disabled, Escape belongs to the app
-    // with focus (editors, terminals, menus), not to OpenWhispr's global hook.
+  // Unregister, not merely ignore: when disabled, Escape belongs to the app
+  // with focus (editors, terminals, menus), not to OpenWhispr's global hook.
+  function release() {
+    if (!active) return;
+    active = false;
     hotkeyManager.unregisterSlot("cancel");
+  }
+
+  async function reconcile() {
     const intent = requested;
     const generation = revision;
     if (!intent || (isPlainEscape(intent.key) && !enabled)) {
+      release();
       return { success: true, enabled, shortcutActive: false };
     }
+    // A new registration replaces the slot's previous callback.
+    active = true;
     try {
       const result = await hotkeyManager.registerSlot("cancel", intent.key, () => {
         // Protect against an old callback retained by an async/native listener.
@@ -64,11 +74,14 @@ function createEscapeCancellationController({
         intent.callback();
       });
       if (generation !== revision || intent !== requested) {
+        // Superseded mid-registration (clear may already have released): drop
+        // it outright; a newer request is queued behind this one.
+        active = false;
         hotkeyManager.unregisterSlot("cancel");
         return { success: true, enabled, shortcutActive: false };
       }
       if (result === false || result?.success === false) {
-        hotkeyManager.unregisterSlot("cancel");
+        release();
         return {
           success: false,
           enabled,
@@ -78,7 +91,7 @@ function createEscapeCancellationController({
       }
       return { success: true, enabled, shortcutActive: true };
     } catch (error) {
-      hotkeyManager.unregisterSlot("cancel");
+      release();
       return {
         success: false,
         enabled,
@@ -118,6 +131,8 @@ function createEscapeCancellationController({
     clear() {
       requested = null;
       revision += 1;
+      // Given back at once: the window that held it may already be gone.
+      release();
       return schedule();
     },
     setEnabled(value) {

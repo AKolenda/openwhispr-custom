@@ -12,9 +12,19 @@ const originalLoad = Module._load;
 const handlers = new Map();
 const onHandlers = new Map();
 
+// A profile where the user turned on the custom build's "Escape cancels
+// dictation", so Esc is registered as upstream registers it.
+const userData = require("node:fs").mkdtempSync(
+  require("node:path").join(require("node:os").tmpdir(), "openwhispr-ipc-senders-")
+);
+require("node:fs").writeFileSync(
+  require("node:path").join(userData, "dictation-escape.json"),
+  JSON.stringify({ version: 1, escapeCancelsDictation: true })
+);
+
 const electronStub = {
   app: {
-    getPath: () => "/tmp",
+    getPath: () => userData,
     getName: () => "test",
     getVersion: () => "0.0.0",
     isPackaged: false,
