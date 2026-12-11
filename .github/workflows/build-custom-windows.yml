@@ -29,7 +29,7 @@ jobs:
         run: npm run typecheck
 
       - name: Cache native binaries
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: resources/bin
           key: custom-windows-x64-bin-${{ hashFiles('scripts/download-*.js', 'resources/windows-system-audio-helper.c', 'resources/windows-mic-listener.c') }}
