@@ -567,6 +567,7 @@ export default function AgentWindow() {
     [cancelCaretDelivery, dispatch, refuseIfRestricted, stopReading]
   );
 
+  const handingOffRef = useRef(false);
   const handleTranscript = useCallback(
     async (text: string, intent: AgentVoiceIntent) => {
       // One take at a time: a transcript is the latest take's.
@@ -580,7 +581,15 @@ export default function AgentWindow() {
       const pending = pressCaptureRef.current;
       pressCaptureRef.current = null;
       const press = pressRef.current;
-      if (pending) await Promise.race([pending, delay(PRESS_CAPTURE_WAIT_MS)]);
+      if (pending) {
+        // Still the take's: Escape protection covers it until it is handed off.
+        handingOffRef.current = true;
+        try {
+          await Promise.race([pending, delay(PRESS_CAPTURE_WAIT_MS)]);
+        } finally {
+          handingOffRef.current = false;
+        }
+      }
       if (dropped() || take !== takeRef.current || press !== pressRef.current) return;
       pressRef.current += 1;
       const target = editTargetRef.current;
@@ -1008,7 +1017,7 @@ export default function AgentWindow() {
     if (
       shouldProtectDictationFromEscape(getEscapeCancellationEnabled(), {
         isRecording: listening,
-        isProcessing: transcribing,
+        isProcessing: transcribing || handingOffRef.current || !!selectionEditRef.current,
       })
     ) {
       return;

@@ -1196,7 +1196,8 @@ class WindowManager {
     }
     if (this.mainWindow && !this.mainWindow.isDestroyed()) {
       this.mainWindow.webContents.send("cancel-dictation-preparation");
-      this.mainWindow.webContents.send("cancel-hotkey-pressed");
+      // An app-initiated cancel, which Escape protection does not hold back.
+      this.mainWindow.webContents.send("cancel-hotkey-pressed", { explicit: true });
     }
   }
 

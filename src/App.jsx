@@ -293,8 +293,9 @@ export default function App() {
   }, [isRecording]);
 
   useEffect(() => {
-    const unsubscribe = window.electronAPI?.onCancelHotkeyPressed?.(() => {
-      if (getEscapeCancellationEnabled() && isRecordingRef.current) cancelRecording();
+    const unsubscribe = window.electronAPI?.onCancelHotkeyPressed?.((payload) => {
+      if ((payload?.explicit || getEscapeCancellationEnabled()) && isRecordingRef.current)
+        cancelRecording();
     });
     return () => unsubscribe?.();
   }, [cancelRecording]);

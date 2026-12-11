@@ -1895,7 +1895,7 @@ declare global {
       /** A global Esc for the window that registered it, while it records. */
       registerCancelHotkey?: (key: string) => Promise<unknown>;
       unregisterCancelHotkey?: () => Promise<{ success: boolean }>;
-      onCancelHotkeyPressed?: (callback: () => void) => () => void;
+      onCancelHotkeyPressed?: (callback: (payload?: { explicit?: boolean }) => void) => () => void;
       verifySystemAudioAccess?: () => Promise<SystemAudioAccessResult>;
       beginOnboardingDemo?: (session: { id: string; kind: OnboardingDemoKind }) => Promise<boolean>;
       endOnboardingDemo?: (id: string) => Promise<boolean>;

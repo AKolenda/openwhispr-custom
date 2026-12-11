@@ -295,6 +295,14 @@ export async function fetchWithParamFallback(
   let res = await doFetch();
   if (res.ok || (res.status !== 400 && res.status !== 422)) return res;
 
+  // A rejected service tier says so by name; it must not cost the request its effort.
+  if (requestBody.service_tier && (await readError(res)).includes("service_tier")) {
+    logRejection({ status: res.status, stripped: ["service_tier"] });
+    void res.body?.cancel();
+    res = await retryWithout(["service_tier"], true);
+    if (res.ok || (res.status !== 400 && res.status !== 422)) return res;
+  }
+
   if (requestBody.reasoning) {
     // Remembered only when the error names it: a blind 400 may have come from
     // one of several backends behind the same endpoint.

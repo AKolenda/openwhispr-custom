@@ -31,6 +31,8 @@ import {
 import { extractApiErrorMessage } from "../apiErrorMessage";
 import { wrapCleanupTranscript } from "../../../config/prompts";
 import { openCodeSessionHeaders } from "../openCodeSession";
+import { matchesHost } from "../../../utils/urlUtils";
+import { isOpenRouterEndpoint } from "../openRouterRouting";
 import {
   asProviderError,
   PROVIDER_ERROR_CODES,
@@ -245,7 +247,12 @@ export const openaiProvider: InferenceProvider = {
       : resolveConfiguredOpenAIBase(resolvedProvider, config.baseUrl);
     const dialect = detectEndpointDialect(openAiBase);
     // These endpoints speak Chat Completions only — no /responses probe needed.
-    const chatOnly = isOpenRouter || !!dialect || isGeminiOpenAIBase(openAiBase);
+    // A Custom endpoint on OpenRouter too: its routing preferences apply to Chat Completions only.
+    const chatOnly =
+      isOpenRouter ||
+      isOpenRouterEndpoint(openAiBase) ||
+      !!dialect ||
+      isGeminiOpenAIBase(openAiBase);
     const endpointCandidates: Array<{ url: string; type: "responses" | "chat"; base: string }> = [];
     for (const base of getCustomBaseCandidates(resolvedProvider, config.baseUrl, openAiBase)) {
       if (chatOnly) {
@@ -303,187 +310,188 @@ export const openaiProvider: InferenceProvider = {
       isCleanup && hasReasoningRoom && !config.maxTokens && responsesEffort === "none"
         ? cleanupOutputTokenCap(text)
         : null;
-    const serviceTier =
-      isCleanup && !isCustomEndpoint && getSettings().openaiCleanupServiceTier === "priority"
-        ? "priority"
-        : null;
+    // OpenAI's own host only: a gateway behind a base-URL override may reject these fields.
+    const isNativeOpenAI = !isCustomEndpoint && matchesHost(openAiBase, "api.openai.com");
+    // Sent for Default too, so a project-level default tier can't override the choice.
+    const serviceTier = isCleanup && isNativeOpenAI ? getSettings().openaiCleanupServiceTier : null;
 
     const retryStrategy = createApiRetryStrategy();
-    const sendRequest = () => withRetry(async () => {
-      let lastError: Error | null = null;
-      let lastRetryableError: Error | null = null;
-      let firstBaseNotFound: Error | null = null;
-      let modelNotFound: Error | null = null;
+    const sendRequest = () =>
+      withRetry(async () => {
+        let lastError: Error | null = null;
+        let lastRetryableError: Error | null = null;
+        let firstBaseNotFound: Error | null = null;
+        let modelNotFound: Error | null = null;
 
-      for (const [index, { url: endpoint, type, base }] of endpointCandidates.entries()) {
-        const nextBase = endpointCandidates[index + 1]?.base;
-        const switchesBase = nextBase !== undefined && nextBase !== base;
-        const controller = new AbortController();
-        const timeoutSeconds = getLlmRequestTimeoutSeconds({ scope: config.inferenceScope });
-        const timeoutId = setTimeout(() => controller.abort(), timeoutSeconds * 1000);
-        const unlinkCancel = abortOnCancel(config.requestId, controller);
-        let readingBody = false;
-        try {
-          const requestedMaxTokens =
-            config.maxTokens ||
-            Math.max(
-              4096,
-              ctx.calculateMaxTokens(
-                text.length,
-                TOKEN_LIMITS.MIN_TOKENS,
-                TOKEN_LIMITS.MAX_TOKENS,
-                TOKEN_LIMITS.TOKEN_MULTIPLIER
-              )
-            );
-          // A known endpoint host knows its own request shape better than the model id does.
-          const apiConfig = dialect ?? getOpenAiApiConfig(model, resolvedProvider);
-          const maxTokens =
-            cleanupOutputCap ??
-            (hasReasoningRoom
-              ? Math.max(requestedMaxTokens, REASONING_MODEL_MIN_OUTPUT_TOKENS)
-              : requestedMaxTokens);
+        for (const [index, { url: endpoint, type, base }] of endpointCandidates.entries()) {
+          const nextBase = endpointCandidates[index + 1]?.base;
+          const switchesBase = nextBase !== undefined && nextBase !== base;
+          const controller = new AbortController();
+          const timeoutSeconds = getLlmRequestTimeoutSeconds({ scope: config.inferenceScope });
+          const timeoutId = setTimeout(() => controller.abort(), timeoutSeconds * 1000);
+          const unlinkCancel = abortOnCancel(config.requestId, controller);
+          let readingBody = false;
+          try {
+            const requestedMaxTokens =
+              config.maxTokens ||
+              Math.max(
+                4096,
+                ctx.calculateMaxTokens(
+                  text.length,
+                  TOKEN_LIMITS.MIN_TOKENS,
+                  TOKEN_LIMITS.MAX_TOKENS,
+                  TOKEN_LIMITS.TOKEN_MULTIPLIER
+                )
+              );
+            // A known endpoint host knows its own request shape better than the model id does.
+            const apiConfig = dialect ?? getOpenAiApiConfig(model, resolvedProvider);
+            const maxTokens =
+              cleanupOutputCap ??
+              (hasReasoningRoom
+                ? Math.max(requestedMaxTokens, REASONING_MODEL_MIN_OUTPUT_TOKENS)
+                : requestedMaxTokens);
 
-          const requestBody: Record<string, unknown> = { model };
+            const requestBody: Record<string, unknown> = { model };
 
-          if (type === "responses") {
-            if (isCustomEndpoint) {
-              requestBody.input = buildMessages(type);
+            if (type === "responses") {
+              if (!isCleanup || !isNativeOpenAI) {
+                requestBody.input = buildMessages(type);
+              } else {
+                // OpenAI takes the fixed prompt as `instructions`, ahead of the input.
+                const [, userMessage] = buildMessages(type);
+                requestBody.instructions = systemPrompt;
+                requestBody.input = imageDataUrl ? [userMessage] : userContent;
+              }
+              requestBody.store = false;
+              requestBody.max_output_tokens = maxTokens;
+              if (apiConfig.supportsTemperature) {
+                requestBody.temperature = config.temperature ?? (config.systemPrompt ? 0.3 : 0);
+              }
+              if (responsesEffort) requestBody.reasoning = { effort: responsesEffort };
             } else {
-              // OpenAI takes the fixed prompt as `instructions`, ahead of the input.
-              const [, userMessage] = buildMessages(type);
-              requestBody.instructions = systemPrompt;
-              requestBody.input = imageDataUrl ? [userMessage] : userContent;
-            }
-            requestBody.store = false;
-            requestBody.max_output_tokens = maxTokens;
-            if (apiConfig.supportsTemperature) {
-              requestBody.temperature = config.temperature ?? (config.systemPrompt ? 0.3 : 0);
-            }
-            if (responsesEffort) requestBody.reasoning = { effort: responsesEffort };
-          } else {
-            requestBody.messages = buildMessages(type);
-            applyChatCompletionsParams(requestBody, {
-              model,
-              provider: resolvedProvider,
-              endpoint: openAiBase,
-              config,
-              maxTokens,
-            });
-          }
-          if (serviceTier) requestBody.service_tier = serviceTier;
-
-          const send = (body: string, signal: AbortSignal) =>
-            fetch(endpoint, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-                ...openCodeHeaders,
-              },
-              body,
-              signal,
-            });
-          // A dictation is pasted only once its cleanup answers, so a stalled host is raced by another.
-          const hedge =
-            isOpenRouter && type === "chat" && config.inferenceScope === "dictationCleanup";
-          const res = await fetchWithParamFallback(
-            endpoint,
-            () =>
-              hedge
-                ? hedgedFetch(send, requestBody, controller.signal)
-                : send(JSON.stringify(requestBody), controller.signal),
-            requestBody,
-            (details) => logger.logReasoning("OPENAI_PARAM_FALLBACK", { endpoint, ...details })
-          );
-
-          if (!res.ok) {
-            const errorData = await res.json().catch(() => ({ error: res.statusText }));
-            const errorMessage = extractApiErrorMessage(
-              errorData,
-              `OpenAI API error: ${res.status}`
-            );
-            const httpError = providerHttpError({
-              ...errorContext,
-              status: res.status,
-              body: errorData,
-              headers: res.headers,
-            });
-            if (res.status === 404 && httpError.code === PROVIDER_ERROR_CODES.MODEL_NOT_FOUND) {
-              modelNotFound ??= httpError;
-            }
-
-            if (res.status === 404 && switchesBase) {
-              firstBaseNotFound = httpError;
-              if (base !== openAiBase) typedBaseByResolvedBase.delete(openAiBase);
-              lastError = httpError;
-              logger.logReasoning("OPENAI_BASE_FALLBACK", {
-                attemptedEndpoint: endpoint,
-                nextBase,
-                error: redactProviderBody(errorMessage),
+              requestBody.messages = buildMessages(type);
+              applyChatCompletionsParams(requestBody, {
+                model,
+                provider: resolvedProvider,
+                endpoint: openAiBase,
+                config,
+                maxTokens,
               });
-              continue;
+            }
+            if (serviceTier) requestBody.service_tier = serviceTier;
+
+            const send = (body: string, signal: AbortSignal) =>
+              fetch(endpoint, {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+                  ...openCodeHeaders,
+                },
+                body,
+                signal,
+              });
+            // A dictation is pasted only once its cleanup answers, so a stalled host is raced by another.
+            const hedge =
+              isOpenRouter && type === "chat" && config.inferenceScope === "dictationCleanup";
+            const res = await fetchWithParamFallback(
+              endpoint,
+              () =>
+                hedge
+                  ? hedgedFetch(send, requestBody, controller.signal)
+                  : send(JSON.stringify(requestBody), controller.signal),
+              requestBody,
+              (details) => logger.logReasoning("OPENAI_PARAM_FALLBACK", { endpoint, ...details })
+            );
+
+            if (!res.ok) {
+              const errorData = await res.json().catch(() => ({ error: res.statusText }));
+              const errorMessage = extractApiErrorMessage(
+                errorData,
+                `OpenAI API error: ${res.status}`
+              );
+              const httpError = providerHttpError({
+                ...errorContext,
+                status: res.status,
+                body: errorData,
+                headers: res.headers,
+              });
+              if (res.status === 404 && httpError.code === PROVIDER_ERROR_CODES.MODEL_NOT_FOUND) {
+                modelNotFound ??= httpError;
+              }
+
+              if (res.status === 404 && switchesBase) {
+                firstBaseNotFound = httpError;
+                if (base !== openAiBase) typedBaseByResolvedBase.delete(openAiBase);
+                lastError = httpError;
+                logger.logReasoning("OPENAI_BASE_FALLBACK", {
+                  attemptedEndpoint: endpoint,
+                  nextBase,
+                  error: redactProviderBody(errorMessage),
+                });
+                continue;
+              }
+
+              if (res.status === 404 && firstBaseNotFound && nextBase !== base) {
+                throw modelNotFound ?? firstBaseNotFound;
+              }
+
+              if (
+                type === "responses" &&
+                !switchesBase &&
+                (res.status === 404 || res.status === 405)
+              ) {
+                lastError = httpError;
+                rememberPreference(base, "chat");
+                logger.logReasoning("OPENAI_ENDPOINT_FALLBACK", {
+                  attemptedEndpoint: endpoint,
+                  error: redactProviderBody(errorMessage),
+                });
+                continue;
+              }
+
+              throw httpError;
             }
 
-            if (res.status === 404 && firstBaseNotFound && nextBase !== base) {
-              throw modelNotFound ?? firstBaseNotFound;
+            readingBody = true;
+            const response = await res.json();
+            rememberPreference(base, type);
+            return { response, base };
+          } catch (error) {
+            if ((error as Error).name === "AbortError") {
+              if (isRequestCancelled(config.requestId)) throw requestCancelledError();
+              throw llmRequestTimeoutError(timeoutSeconds);
             }
-
-            if (
-              type === "responses" &&
-              !switchesBase &&
-              (res.status === 404 || res.status === 405)
-            ) {
-              lastError = httpError;
-              rememberPreference(base, "chat");
+            if (readingBody) {
+              if (base !== openAiBase) typedBaseByResolvedBase.delete(openAiBase);
+              throw error;
+            }
+            // A confirmed missing model takes precedence over an earlier retryable probe failure.
+            if (firstBaseNotFound && error === modelNotFound) throw error;
+            lastError = error as Error;
+            if (retryStrategy.shouldRetry(lastError)) {
+              lastRetryableError = lastError;
+            }
+            if (type === "responses" && !switchesBase) {
               logger.logReasoning("OPENAI_ENDPOINT_FALLBACK", {
                 attemptedEndpoint: endpoint,
-                error: redactProviderBody(errorMessage),
+                error: (error as Error).message,
               });
               continue;
             }
-
-            throw httpError;
+            throw lastRetryableError || error;
+          } finally {
+            clearTimeout(timeoutId);
+            unlinkCancel();
           }
-
-          readingBody = true;
-          const response = await res.json();
-          rememberPreference(base, type);
-          return { response, base };
-        } catch (error) {
-          if ((error as Error).name === "AbortError") {
-            if (isRequestCancelled(config.requestId)) throw requestCancelledError();
-            throw llmRequestTimeoutError(timeoutSeconds);
-          }
-          if (readingBody) {
-            if (base !== openAiBase) typedBaseByResolvedBase.delete(openAiBase);
-            throw error;
-          }
-          // A confirmed missing model takes precedence over an earlier retryable probe failure.
-          if (firstBaseNotFound && error === modelNotFound) throw error;
-          lastError = error as Error;
-          if (retryStrategy.shouldRetry(lastError)) {
-            lastRetryableError = lastError;
-          }
-          if (type === "responses" && !switchesBase) {
-            logger.logReasoning("OPENAI_ENDPOINT_FALLBACK", {
-              attemptedEndpoint: endpoint,
-              error: (error as Error).message,
-            });
-            continue;
-          }
-          throw lastRetryableError || error;
-        } finally {
-          clearTimeout(timeoutId);
-          unlinkCancel();
         }
-      }
 
-      throw lastRetryableError || lastError || new Error("No OpenAI endpoint responded");
-    }, retryStrategy).catch((error) => {
-      // Classified only once it has left withRetry, so the deadline is still
-      // attempted exactly once.
-      throw asProviderError(error, errorContext);
-    });
+        throw lastRetryableError || lastError || new Error("No OpenAI endpoint responded");
+      }, retryStrategy).catch((error) => {
+        // Classified only once it has left withRetry, so the deadline is still
+        // attempted exactly once.
+        throw asProviderError(error, errorContext);
+      });
 
     let { response, base: responseBase } = await sendRequest();
     const hitOutputCap = (reply: any) =>

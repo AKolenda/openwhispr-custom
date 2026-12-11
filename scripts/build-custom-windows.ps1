@@ -73,9 +73,6 @@ try {
 
     Invoke-Checked 'npm.cmd' @('ci')
     Invoke-Checked 'npm.cmd' @('run', 'typecheck')
-    Invoke-Checked 'npm.cmd' @('install', '--no-save', '--package-lock=false', '--legacy-peer-deps',
-      '@rollup/rollup-win32-x64-msvc', 'lightningcss-win32-x64-msvc',
-      '@tailwindcss/oxide-win32-x64-msvc')
 
     Invoke-Checked 'npm.cmd' @('run', 'compile:native')
     foreach ($download in @(

@@ -708,7 +708,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
   ),
 
   // Audio event listeners
-  onCancelHotkeyPressed: registerListener("cancel-hotkey-pressed", (cb) => () => cb()),
+  onCancelHotkeyPressed: registerListener(
+    "cancel-hotkey-pressed",
+    (cb) => (_event, payload) => cb(payload)
+  ),
   registerCancelHotkey: (key) => ipcRenderer.invoke("register-cancel-hotkey", key),
   unregisterCancelHotkey: () => ipcRenderer.invoke("unregister-cancel-hotkey"),
 
