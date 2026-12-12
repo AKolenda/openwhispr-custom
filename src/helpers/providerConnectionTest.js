@@ -569,14 +569,18 @@ async function testProviderConnection(
   if (provider === "cohere") return testCohereKey(request, config.model, fetchImpl);
 
   const model = String(config?.model || "").trim();
+  // AssemblyAI's probe lists transcripts, not models, and xAI's /v1/models lists only
+  // language and image models, never grok-stt: for these a 200 proves the key and the
+  // model is not checked.
+  const listOmitsModel =
+    provider === "assemblyai" || (provider === "xai" && config?.scope === "transcription");
   let failure = null;
   let everyListMissing = true;
   for (const endpoint of request.endpoints) {
     const next = await probe(endpoint, request, fetchImpl, async (response) => {
       if (!response.ok) return describeResponseFailure(response, provider);
       if (provider === "openrouter") return describeOpenRouterKey(response);
-      // AssemblyAI's probe lists transcripts, not models, so a 200 is the whole signal.
-      if (provider === "assemblyai" || (await responseOffersModel(response, model, provider))) {
+      if (listOmitsModel || (await responseOffersModel(response, model, provider))) {
         return null;
       }
       return MODEL_NOT_FOUND;
