@@ -16,6 +16,8 @@ Revision 8 streams GPT Transcribe live, so the OpenAI provider shows the live pr
 
 Revision 9 moves to upstream OpenWhispr 1.12.5 and speeds up OpenAI cleanup. With OpenAI as the dictation cleanup provider, **Settings > Language Model > Dictation Cleanup** adds an **OpenAI service tier** (Default or Priority) beside the reasoning effort, and the request sends its fixed prompt as `instructions` with an output cap sized to the transcript when the effort is None. Starting a dictation opens the connection to the cleanup provider while you speak. A dictation whose stream returned nothing and whose recording then failed on an account problem (no credit, rejected key, rate limit) now shows that error instead of "We didn't catch that". In the agent window, Escape protection also keeps Esc from discarding a voice take.
 
+Revision 10 stops the speech-to-text key check from reporting "The selected model is not available from this provider" for xAI's Grok STT. xAI's model list never includes `grok-stt`, so for transcription a working key is enough; xAI language models are still checked against the list.
+
 The build keeps the official application ID, product name, production profile path, and Windows Credential Manager service. Install it over the existing copy under the same Windows account. Do not uninstall OpenWhispr or delete `%APPDATA%\open-whispr` first.
 
 The installer is unsigned. Windows displays an unknown-publisher warning. The workflow builds it from the public source in this repository and publishes a SHA-256 file beside the EXE.
