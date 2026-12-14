@@ -1,6 +1,6 @@
 {
   "extends": "./electron-builder.json",
-  "artifactName": "OpenWhispr-1.12.5-upstream-escape-v10-${arch}-Setup.${ext}",
+  "artifactName": "OpenWhispr-1.12.5-upstream-escape-v11-${arch}-Setup.${ext}",
   "win": {
     "target": [
       {
