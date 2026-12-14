@@ -1330,6 +1330,13 @@ export const useAudioRecording = (toast, options = {}) => {
               "Paste timing",
               {
                 pasteMs: Math.round(performance.now() - pasteStart),
+                ...(result.stopAt != null && {
+                  previewAttempts: result.previewAttempts,
+                  previewReused: result.previewReused,
+                  ...(pasteSucceeded && {
+                    stopToPasteMs: Math.round(performance.now() - result.stopAt),
+                  }),
+                }),
                 source: result.source,
                 textLength: result.text.length,
                 selectionEdit: !!result.selectionEdit,

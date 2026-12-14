@@ -581,6 +581,7 @@ const DICTATION_MODEL_BUSY_WAIT_MS = 2000;
 // Corti), so the transcript tail lands whenever it lands — wait, don't sleep.
 const STREAMING_FINAL_QUIET_MS = 250;
 const STREAMING_FINAL_CEILING_MS = 2000;
+const MAX_CLEANUP_PREVIEWS = 3;
 
 // Both realtime providers share the dictation realtime IPC surface and differ
 // only in the token-provider id. Forcing `provider` here (even though
@@ -1500,6 +1501,8 @@ class AudioManager {
   _endStreamingSession(sessionId) {
     if (this._activeStreamingSessionId !== sessionId) return;
     this._discardCleanupPreview();
+    this._cleanupAttempts = 0;
+    this._lastSpeechAt = undefined;
     this._activeStreamingSessionId = null;
     this._activeStreamingProviderName = null;
     this._activeStreamingConfig?.unsubscribeAccountRetirement?.();
@@ -6269,6 +6272,8 @@ class AudioManager {
         // Measured from the first chunk: a recording that fails over later
         // still has its opening words in the gate.
         recordPcm16SpeechWindow(this._streamingSpeechGateState, event.data);
+        if (providerName === "xai" && this._streamingSpeechGateState?.consecutiveSpeechWindows)
+          this._lastSpeechAt = performance.now();
         if (this._streamingFailoverReason) return;
         if (assemblyAiAudioQueue) assemblyAiAudioQueue.enqueue(event.data);
         else if (heldFrames) heldFrames.push(event.data);
@@ -6735,23 +6740,27 @@ class AudioManager {
   // Repeated identical guesses don't restart the pause clock.
   _scheduleCleanupPreview(released = false) {
     const text = [this.streamingFinalText, this.streamingPartialText].filter(Boolean).join(" ");
-    if (!released && this._previewText === text) return;
+    if (!released && this.streamingPartialText && this._previewText === text) return;
+    if (this._cleanupPreview?.text === text) return;
+    // The previous request may already be billed. Abort it, but keep its
+    // attempt in this recording's budget even if it never answered.
+    this._discardCleanupPreview();
     this._previewText = text;
-    clearTimeout(this._previewTimer);
-    if (this._cleanupPreview) {
-      if (this._cleanupPreview.text !== text) cancelRequest(this._cleanupPreview.requestId);
-      return;
-    }
     if (!text.trim() || !this.isRecording || this._streamingFailoverReason) return;
-    // Save the single attempt for a real pause. A stale server guess can
-    // remain unchanged for several audio chunks while speech continues.
-    let speechWindows = this._streamingSpeechGateState?.speechWindowCount;
+    const attempts = this._cleanupAttempts ?? 0;
+    const settled = !this.streamingPartialText;
+    // Reserve the last chance for a settled utterance or hotkey release.
+    if (attempts >= MAX_CLEANUP_PREVIEWS - (released || settled ? 0 : 1)) return;
+    // Count quiet audio while Grok is still preparing its update. A settled
+    // utterance is a better end signal than an unfinished phrase.
+    const quietMs = settled ? 100 : /[.!?。！？]$/u.test(text) ? 160 : 320;
+    const changedAt = performance.now();
     const start = () => {
       if (!this.isRecording || this._streamingFailoverReason || !this._recordingOwner?.()) return;
       if (this.voiceAgentRequested || this.translationRequested) return;
-      if (!released && speechWindows !== this._streamingSpeechGateState?.speechWindowCount) {
-        speechWindows = this._streamingSpeechGateState?.speechWindowCount;
-        this._previewTimer = setTimeout(tryStart, 220);
+      const remaining = quietMs - (performance.now() - (this._lastSpeechAt ?? changedAt));
+      if (!released && remaining > 0) {
+        this._previewTimer = setTimeout(tryStart, Math.ceil(remaining));
         return;
       }
       const settings = getSettings();
@@ -6777,6 +6786,7 @@ class AudioManager {
         started: performance.now(),
         scriptHandled: false,
       };
+      this._cleanupAttempts = attempts + 1;
       this._cleanupPreview = preview;
       // Peek at the captured app without consuming it. Normal cleanup still owns it.
       const release = trackRequest(requestId);
@@ -6799,6 +6809,13 @@ class AudioManager {
         });
       })()
         .catch(() => null)
+        .then((result) => {
+          // Keep the attempt charged and ignore repeated interim guesses.
+          // Settlement or release can retry a failed prediction.
+          if (!hasTextContent(result) && this._cleanupPreview === preview)
+            this._cleanupPreview = null;
+          return result;
+        })
         .finally(release);
     };
     const tryStart = () => {
@@ -6809,8 +6826,8 @@ class AudioManager {
         this._discardCleanupPreview();
       }
     };
-    if (released) tryStart();
-    else this._previewTimer = setTimeout(tryStart, 220);
+    if (released || settled) tryStart();
+    else this._previewTimer = setTimeout(tryStart, 60);
   }
 
   async stopStreamingRecording({ batchFallback = false } = {}) {
@@ -6831,7 +6848,11 @@ class AudioManager {
 
     const sessionId = this._activeStreamingSessionId;
     const spool = this._takeRecordingSpool();
-    const delivery = { activationCapture: this._takeActivationCapture(), batchFallback };
+    const delivery = {
+      activationCapture: this._takeActivationCapture(),
+      batchFallback,
+      stopAt: performance.now(),
+    };
     if (delivery.activationCapture && !this._earlyStreamingCaptureStop)
       void window.electronAPI?.stopActivationCapture?.(delivery.activationCapture).catch(() => {});
     const stopPromise = this._finalizeStreamingRecording(sessionId, delivery);
@@ -7072,6 +7093,16 @@ class AudioManager {
         this._cancelPendingStreamingFinal = null;
       }
     };
+    // The acknowledgment may arrive while fallback audio is still merging.
+    const checkPreview = (settled) => {
+      if (
+        this._activeStreamingSessionId === sessionId &&
+        this._cleanupPreview &&
+        (!settled?.complete || this._cleanupPreview.text !== settled.text)
+      )
+        this._discardCleanupPreview();
+      return settled;
+    };
     let acknowledgedFinal = null;
     let finalAcknowledged = false;
     let orukeetFinal = null;
@@ -7091,6 +7122,8 @@ class AudioManager {
       }
       if (wasCancelled()) return abandonFinalization();
       if (provider.finalizeAcknowledged) acknowledgedFinal ||= finalizeAcknowledgedStream();
+      if (providerName === "xai" && acknowledgedFinal)
+        acknowledgedFinal = Promise.resolve(acknowledgedFinal).then(checkPreview);
     } else if (this.streamingProcessor) {
       try {
         this.streamingProcessor.port.postMessage("stop");
@@ -7162,7 +7195,7 @@ class AudioManager {
     let streamIncomplete = provider.commitsOnStop && Boolean(acknowledgedFinal);
     let incompleteStreamText = "";
     if (providerName === "xai") {
-      const settled = await (acknowledgedFinal || finalizeAcknowledgedStream());
+      const settled = await (acknowledgedFinal || finalizeAcknowledgedStream().then(checkPreview));
       if (settled?.complete) {
         if (settled.text) this.streamingFinalText = settled.text;
         this.streamingPartialText = "";
@@ -7408,6 +7441,7 @@ class AudioManager {
 
     let usedCloudReasoning = false;
     let combinedCleanup = false;
+    let previewReused = false;
     let scriptHandled = false;
     // The Cloud batch path already ran its own cleanup, agent or translation.
     if (finalText && !usedBatchFallback) {
@@ -7540,6 +7574,7 @@ class AudioManager {
                   preview.prompt === ReasoningService.getSystemPrompt(agentName, config)
                 ) {
                   reasoned = result;
+                  previewReused = true;
                   scriptHandled = preview.scriptHandled;
                 }
               }
@@ -7801,6 +7836,11 @@ class AudioManager {
           text: finalText,
           rawText: batchFallbackResult?.rawText || rawStreamingText || finalText,
           source: batchFallbackResult?.source || `${providerName}-streaming`,
+          ...(providerName === "xai" && {
+            stopAt: delivery.stopAt,
+            previewReused,
+            previewAttempts: this._cleanupAttempts ?? 0,
+          }),
           clientTranscriptionId,
           analyticsOccurredAt: resultAnalyticsOccurredAt,
           // The upgrade prompt opens on these, as after a batch recording.
