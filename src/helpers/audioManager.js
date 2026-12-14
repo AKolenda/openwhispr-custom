@@ -74,6 +74,7 @@ import {
   localDateKey,
   resolveAnalyticsMode,
 } from "./analytics";
+import { cancelRequest, trackRequest } from "../services/ai/requestCancellation";
 import * as settingsStoreModule from "../stores/settingsStore";
 import {
   getSettings,
@@ -1393,9 +1394,9 @@ class AudioManager {
 
   // Consumed by the cleanup route, and by an agent command's rewrite of the
   // selection. Translation keeps its source's tone.
-  async consumeToneStyle() {
+  async consumeToneStyle({ peek = false } = {}) {
     const pending = this.toneStylePromise;
-    this.toneStylePromise = null;
+    if (!peek) this.toneStylePromise = null;
     const settings = getSettings();
     if (!pending || !settings.toneStyleEnabled) return null;
     // Classification lands while the user speaks (a Wayland AT-SPI target takes
@@ -1498,6 +1499,7 @@ class AudioManager {
   // may already own them.
   _endStreamingSession(sessionId) {
     if (this._activeStreamingSessionId !== sessionId) return;
+    this._discardCleanupPreview();
     this._activeStreamingSessionId = null;
     this._activeStreamingProviderName = null;
     this._activeStreamingConfig?.unsubscribeAccountRetirement?.();
@@ -6288,6 +6290,7 @@ class AudioManager {
       const partialCleanup = provider.onPartial((text) => {
         if (!ownsSession()) return;
         this.streamingPartialText = text;
+        if (providerName === "xai" && this.isRecording) this._scheduleCleanupPreview();
         this.streamingTextBump?.();
         this.onPartialTranscript?.(text);
       });
@@ -6721,6 +6724,95 @@ class AudioManager {
     return true;
   }
 
+  _discardCleanupPreview() {
+    clearTimeout(this._previewTimer);
+    if (this._cleanupPreview) cancelRequest(this._cleanupPreview.requestId);
+    this._cleanupPreview = null;
+    this._previewText = "";
+  }
+
+  // Grok sends settled utterances separately from the current unfinished one.
+  // Repeated identical guesses don't restart the pause clock.
+  _scheduleCleanupPreview(released = false) {
+    const text = [this.streamingFinalText, this.streamingPartialText].filter(Boolean).join(" ");
+    if (!released && this._previewText === text) return;
+    this._previewText = text;
+    clearTimeout(this._previewTimer);
+    if (this._cleanupPreview) {
+      if (this._cleanupPreview.text !== text) cancelRequest(this._cleanupPreview.requestId);
+      return;
+    }
+    if (!text.trim() || !this.isRecording || this._streamingFailoverReason) return;
+    // Save the single attempt for a real pause. A stale server guess can
+    // remain unchanged for several audio chunks while speech continues.
+    let speechWindows = this._streamingSpeechGateState?.speechWindowCount;
+    const start = () => {
+      if (!this.isRecording || this._streamingFailoverReason || !this._recordingOwner?.()) return;
+      if (this.voiceAgentRequested || this.translationRequested) return;
+      if (!released && speechWindows !== this._streamingSpeechGateState?.speechWindowCount) {
+        speechWindows = this._streamingSpeechGateState?.speechWindowCount;
+        this._previewTimer = setTimeout(tryStart, 220);
+        return;
+      }
+      const settings = getSettings();
+      if (!settings.useCleanupModel || settings.openaiCleanupServiceTier !== "priority") return;
+      const cleanup = selectResolvedLLMConfig(settings, "dictationCleanup");
+      if (cleanup.mode !== "providers" || cleanup.provider !== "openai" || !cleanup.model) return;
+      const agentName = getAgentName();
+      const route = resolveReasoningRoute(text, settings, agentName, false, false, null);
+      if (route.kind !== "cleanup") return;
+      const requestId = crypto.randomUUID();
+
+      // getSettings can return a new policy overlay on every read. Compare
+      // the underlying immutable snapshots instead.
+      const saved = useSettingsStore.getState();
+      const policy = usePolicyStore.getState();
+      const preview = {
+        text,
+        unchanged: () =>
+          saved === useSettingsStore.getState() && policy === usePolicyStore.getState(),
+        agentName,
+        model: cleanup.model,
+        requestId,
+        started: performance.now(),
+        scriptHandled: false,
+      };
+      this._cleanupPreview = preview;
+      // Peek at the captured app without consuming it. Normal cleanup still owns it.
+      const release = trackRequest(requestId);
+      preview.result = (async () => {
+        const toneStyle = await this.consumeToneStyle({ peek: true });
+        if (this._cleanupPreview !== preview || !preview.unchanged() || !this._recordingOwner?.())
+          return null;
+        const config = {
+          ...route.config,
+          toneStyle,
+          requestId,
+          provider: "openai",
+        };
+        preview.prompt = ReasoningService.getSystemPrompt(agentName, config);
+        config.previewPrompt = preview.prompt;
+        return this.processWithReasoningModel(text, cleanup.model, agentName, config, {
+          onScriptHandled: () => {
+            preview.scriptHandled = true;
+          },
+        });
+      })()
+        .catch(() => null)
+        .finally(release);
+    };
+    const tryStart = () => {
+      try {
+        start();
+      } catch {
+        // Preview setup must never block the recorder or the authoritative cleanup.
+        this._discardCleanupPreview();
+      }
+    };
+    if (released) tryStart();
+    else this._previewTimer = setTimeout(tryStart, 220);
+  }
+
   async stopStreamingRecording({ batchFallback = false } = {}) {
     if (this.streamingStartInProgress) {
       if (this.stopStreamingCaptureDuringStart()) return true;
@@ -6770,6 +6862,7 @@ class AudioManager {
   }
 
   _requestStreamingCancellation() {
+    this._discardCleanupPreview();
     this._streamingCancellationGeneration += 1;
     this._cancelPendingStreamingFinal?.();
     this._assemblyAiAudioQueue?.cancel();
@@ -6933,6 +7026,8 @@ class AudioManager {
       return true;
     };
 
+    if (providerName === "xai" && !delivery.batchFallback && !wasCancelled())
+      this._scheduleCleanupPreview(true);
     const stoppedCapture = this._earlyStreamingCaptureStop;
 
     // Enter processing synchronously, before any mic/provider await. This is
@@ -7424,18 +7519,50 @@ class AudioManager {
         } else if (route.kind === "cleanup") {
           const effectiveModel = getEffectiveCleanupModel();
           if (effectiveModel) {
-            const reasoned = await this.processWithReasoningModel(
-              finalText,
-              effectiveModel,
-              agentName,
-              { ...route.config, toneStyle },
-              {
-                wasCancelled,
-                onScriptHandled: () => {
-                  scriptHandled = true;
-                },
+            const config = { ...route.config, toneStyle };
+            const preview = this._cleanupPreview;
+            let reasoned;
+            if (preview) {
+              const leadMs = Math.round(performance.now() - preview.started);
+              if (
+                !streamIncomplete &&
+                preview.text === finalText &&
+                preview.unchanged() &&
+                preview.agentName === agentName &&
+                preview.model === effectiveModel &&
+                preview.prompt === ReasoningService.getSystemPrompt(agentName, config)
+              ) {
+                const result = await preview.result;
+                if (
+                  hasTextContent(result) &&
+                  !wasCancelled() &&
+                  preview.unchanged() &&
+                  preview.prompt === ReasoningService.getSystemPrompt(agentName, config)
+                ) {
+                  reasoned = result;
+                  scriptHandled = preview.scriptHandled;
+                }
               }
-            );
+              logger.info(
+                "Speculative cleanup",
+                { reused: hasTextContent(reasoned), leadMs },
+                "streaming"
+              );
+              this._discardCleanupPreview();
+            }
+            if (!hasTextContent(reasoned))
+              reasoned = await this.processWithReasoningModel(
+                finalText,
+                effectiveModel,
+                agentName,
+                config,
+                {
+                  wasCancelled,
+                  onScriptHandled: () => {
+                    scriptHandled = true;
+                  },
+                }
+              );
             if (hasTextContent(reasoned)) finalText = reasoned;
             logger.info(
               "Streaming BYOK reasoning complete",

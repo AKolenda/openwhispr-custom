@@ -315,7 +315,9 @@ export const openaiProvider: InferenceProvider = {
     // Sent for Default too, so a project-level default tier can't override the choice.
     const serviceTier = isCleanup && isNativeOpenAI ? getSettings().openaiCleanupServiceTier : null;
 
+    const preview = config.previewPrompt !== undefined;
     const retryStrategy = createApiRetryStrategy();
+    const retryOptions = preview ? { maxRetries: 0 } : retryStrategy;
     const sendRequest = () =>
       withRetry(async () => {
         let lastError: Error | null = null;
@@ -380,6 +382,22 @@ export const openaiProvider: InferenceProvider = {
             }
             if (serviceTier) requestBody.service_tier = serviceTier;
 
+            if (preview) {
+              // Key lookup and endpoint discovery can outlive a settings change.
+              const current = getSettings();
+              if (
+                !isNativeOpenAI ||
+                !isCleanup ||
+                config.previewPrompt !== systemPrompt ||
+                !current.useCleanupModel ||
+                current.cleanupMode !== "providers" ||
+                current.cleanupProvider !== "openai" ||
+                current.cleanupModel !== model ||
+                current.openaiCleanupServiceTier !== "priority" ||
+                serviceTier !== "priority"
+              )
+                throw requestCancelledError();
+            }
             const send = (body: string, signal: AbortSignal) =>
               fetch(endpoint, {
                 method: "POST",
@@ -394,15 +412,18 @@ export const openaiProvider: InferenceProvider = {
             // A dictation is pasted only once its cleanup answers, so a stalled host is raced by another.
             const hedge =
               isOpenRouter && type === "chat" && config.inferenceScope === "dictationCleanup";
-            const res = await fetchWithParamFallback(
-              endpoint,
-              () =>
-                hedge
-                  ? hedgedFetch(send, requestBody, controller.signal)
-                  : send(JSON.stringify(requestBody), controller.signal),
-              requestBody,
-              (details) => logger.logReasoning("OPENAI_PARAM_FALLBACK", { endpoint, ...details })
-            );
+            const res = preview
+              ? await send(JSON.stringify(requestBody), controller.signal)
+              : await fetchWithParamFallback(
+                  endpoint,
+                  () =>
+                    hedge
+                      ? hedgedFetch(send, requestBody, controller.signal)
+                      : send(JSON.stringify(requestBody), controller.signal),
+                  requestBody,
+                  (details) =>
+                    logger.logReasoning("OPENAI_PARAM_FALLBACK", { endpoint, ...details })
+                );
 
             if (!res.ok) {
               const errorData = await res.json().catch(() => ({ error: res.statusText }));
@@ -416,6 +437,7 @@ export const openaiProvider: InferenceProvider = {
                 body: errorData,
                 headers: res.headers,
               });
+              if (preview) throw httpError;
               if (res.status === 404 && httpError.code === PROVIDER_ERROR_CODES.MODEL_NOT_FOUND) {
                 modelNotFound ??= httpError;
               }
@@ -462,6 +484,7 @@ export const openaiProvider: InferenceProvider = {
               if (isRequestCancelled(config.requestId)) throw requestCancelledError();
               throw llmRequestTimeoutError(timeoutSeconds);
             }
+            if (preview) throw error;
             if (readingBody) {
               if (base !== openAiBase) typedBaseByResolvedBase.delete(openAiBase);
               throw error;
@@ -487,7 +510,7 @@ export const openaiProvider: InferenceProvider = {
         }
 
         throw lastRetryableError || lastError || new Error("No OpenAI endpoint responded");
-      }, retryStrategy).catch((error) => {
+      }, retryOptions).catch((error) => {
         // Classified only once it has left withRetry, so the deadline is still
         // attempted exactly once.
         throw asProviderError(error, errorContext);
@@ -497,7 +520,7 @@ export const openaiProvider: InferenceProvider = {
     const hitOutputCap = (reply: any) =>
       reply?.incomplete_details?.reason === "max_output_tokens" ||
       reply?.choices?.some((choice: any) => isTruncatedFinishReason(choice?.finish_reason));
-    if (cleanupOutputCap !== null && hitOutputCap(response)) {
+    if (!preview && cleanupOutputCap !== null && hitOutputCap(response)) {
       logger.logReasoning("OPENAI_CLEANUP_CAP_RETRY", { model, cap: cleanupOutputCap });
       cleanupOutputCap = null;
       ({ response, base: responseBase } = await sendRequest());
