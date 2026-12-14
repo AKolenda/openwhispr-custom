@@ -77,7 +77,7 @@ class OpenAIRealtimeStreaming {
     this.ws = null;
     this.isConnected = false;
     this.isConnecting = false;
-    this.completedSegments = [];
+    this.turns = [];
     this.pendingTranscriptions = new Set();
     this.serverAcksCommits = false;
     this.currentPartial = "";
@@ -125,6 +125,10 @@ class OpenAIRealtimeStreaming {
     this.coldStartBufferSize = 0;
   }
 
+  get completedSegments() {
+    return this.turns.map((turn) => turn.text).filter(Boolean);
+  }
+
   getFullTranscript() {
     return this.completedSegments.join(" ");
   }
@@ -165,7 +169,7 @@ class OpenAIRealtimeStreaming {
     this.captureRate = captureRate || this.inputRate;
     this.streamLabel = streamLabel || null;
     this.vadThreshold = vadThreshold ?? DEFAULT_VAD_THRESHOLD;
-    this.completedSegments = [];
+    this.turns = [];
     this.pendingTranscriptions = new Set();
     this.serverAcksCommits = false;
     this.currentPartial = "";
@@ -372,7 +376,12 @@ class OpenAIRealtimeStreaming {
         case "conversation.item.input_audio_transcription.completed": {
           const transcript = (event.transcript || "").trim();
           if (transcript) {
-            this.completedSegments.push(transcript);
+            const turn =
+              !this.streamLabel &&
+              event.item_id &&
+              this.turns.find((item) => item.id === event.item_id);
+            if (turn) turn.text = transcript;
+            else this.turns.push({ id: event.item_id, text: transcript });
           }
           this.currentPartial = "";
           const speechTimestamp = this.speechStartedAt || Date.now();
@@ -427,7 +436,19 @@ class OpenAIRealtimeStreaming {
           break;
         case "input_audio_buffer.committed":
           this.serverAcksCommits = true;
-          if (event.item_id) this.pendingTranscriptions.add(event.item_id);
+          if (event.item_id) {
+            this.pendingTranscriptions.add(event.item_id);
+            // Dictation turns can complete out of order when stop commits a
+            // tail while a VAD turn is pending. Reserve its place now. Meetings
+            // consume individual completions in arrival order.
+            if (!this.streamLabel && !this.turns.some((turn) => turn.id === event.item_id)) {
+              const previous = event.previous_item_id
+                ? this.turns.findIndex((turn) => turn.id === event.previous_item_id)
+                : -1;
+              const index = previous < 0 ? this.turns.length : previous + 1;
+              this.turns.splice(index, 0, { id: event.item_id, text: "" });
+            }
+          }
           this._onTurnSettled?.("committed");
           this._logVadEvent(event.type);
           break;

@@ -623,13 +623,20 @@ const STREAMING_PROVIDERS = {
     onError: (cb) => window.electronAPI.onAssemblyAiError(cb),
     onSessionEnd: (cb) => window.electronAPI.onAssemblyAiSessionEnd(cb),
   },
-  "openai-realtime": makeDictationRealtimeProvider("openai-realtime"),
+  "openai-realtime": {
+    ...makeDictationRealtimeProvider("openai-realtime"),
+    // disconnect() commits the buffer and waits for pending transcriptions.
+    // Waiting for quiet before the commit can stall on the very last partial.
+    commitsOnStop: true,
+    preferStopTranscript: true,
+  },
   xai: {
     // The client in main sends audio.done and resolves once xAI has settled the
     // last words (about 0.1-0.2 s), so stop waits on that instead of a fixed or
     // quiet-period delay; it gives up after 2.5 s and the batch upload of the
     // fallback recording takes over when nothing settled.
-    finalizeAndWait: () => window.electronAPI.xaiStreamingFinalize(),
+    finalizeAcknowledged: true,
+    finalize: () => window.electronAPI.xaiStreamingFinalize(),
     warmup: (opts) => window.electronAPI.xaiStreamingWarmup(opts),
     start: (opts) => window.electronAPI.xaiStreamingStart(opts),
     send: (buf) => window.electronAPI.xaiStreamingSend(buf),
@@ -6977,7 +6984,7 @@ class AudioManager {
     // The worklet emits PCM followed by "flushed" on the same message port.
     // IPC sends and the finalize invoke preserve that order in the main process.
     if (
-      provider.finalizeAcknowledged &&
+      (provider.finalizeAcknowledged || provider.commitsOnStop) &&
       (this.streamingProcessor || this._connectingCaptureStop?.flush)
     ) {
       try {
@@ -6988,7 +6995,7 @@ class AudioManager {
         acknowledgedFinal = Promise.resolve({ success: false, error: error.message });
       }
       if (wasCancelled()) return abandonFinalization();
-      acknowledgedFinal ||= finalizeAcknowledgedStream();
+      if (provider.finalizeAcknowledged) acknowledgedFinal ||= finalizeAcknowledgedStream();
     } else if (this.streamingProcessor) {
       try {
         this.streamingProcessor.port.postMessage("stop");
@@ -7043,7 +7050,7 @@ class AudioManager {
     //    still holds at once.
     if (this._assemblyAiAudioQueue) {
       this._assemblyAiAudioQueue.flush();
-    } else if (!provider.finalizeAcknowledged) {
+    } else if (!provider.finalizeAcknowledged && !provider.commitsOnStop) {
       await new Promise((resolve) => setTimeout(resolve, 120));
     }
     if (wasCancelled()) return abandonFinalization();
@@ -7055,13 +7062,12 @@ class AudioManager {
     // A stream that ended without its final answer may be missing its last
     // words, so the recording is transcribed instead; its text is used only
     // when that can't run (decided below, once the stop result is in).
-    let streamIncomplete = false;
+    // On OpenAI the commit happens in stop(), so a failed flush has
+    // no separate finalize response to signal that the tail is missing.
+    let streamIncomplete = provider.commitsOnStop && Boolean(acknowledgedFinal);
     let incompleteStreamText = "";
-    if (provider.finalizeAndWait) {
-      const settled = await provider.finalizeAndWait().catch((e) => {
-        logger.debug("Streaming finalize failed", { error: e.message }, "streaming");
-        return null;
-      });
+    if (providerName === "xai") {
+      const settled = await (acknowledgedFinal || finalizeAcknowledgedStream());
       if (settled?.complete) {
         if (settled.text) this.streamingFinalText = settled.text;
         this.streamingPartialText = "";
@@ -7084,10 +7090,10 @@ class AudioManager {
           this._activeStreamingConfig.sarvamFailure = errorFromIpcResult(result);
         logger.warn("Streaming finalization failed", { error: result?.error }, "streaming");
       }
-    } else if (provider.awaitsFinalTranscript) {
+    } else if (!provider.commitsOnStop && provider.awaitsFinalTranscript) {
       provider.finalize?.();
       await this.awaitStreamingTextSettled(provider.finalCeilingMs);
-    } else {
+    } else if (!provider.commitsOnStop) {
       provider.finalize?.();
       await new Promise((resolve) => setTimeout(resolve, 300));
     }
