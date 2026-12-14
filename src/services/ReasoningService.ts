@@ -682,6 +682,8 @@ class ReasoningService extends BaseReasoningService {
       textLength: text.length,
     });
 
+    if (config.previewPrompt !== undefined && (managed.isManaged || providerId !== "openai"))
+      throw requestCancelledError();
     const handler = managed.isManaged ? enterpriseProvider : PROVIDER_REGISTRY[providerId];
     if (!handler) {
       throw new Error(`Unsupported reasoning provider: ${providerId}`);

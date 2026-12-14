@@ -42,6 +42,8 @@ export interface ReasoningConfig {
    * models, `cancelRequest` (ai/requestCancellation) for the renderer's HTTP routes.
    */
   requestId?: string;
+  /** A disposable preview gets one HTTP attempt. Only final cleanup can retry. */
+  previewPrompt?: string;
   requiresAgent?: boolean;
   inferenceScope?: InferenceScope;
 }
@@ -63,7 +65,7 @@ export abstract class BaseReasoningService {
     return getSettings().uiLanguage || "en";
   }
 
-  protected getSystemPrompt(agentName: string | null, config: ReasoningConfig): string {
+  getSystemPrompt(agentName: string | null, config: ReasoningConfig): string {
     return getCleanupSystemPrompt(
       agentName,
       this.getCustomDictionary(),
