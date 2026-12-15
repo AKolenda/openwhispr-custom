@@ -6,11 +6,12 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$InstallerName = 'OpenWhispr-1.12.5-upstream-escape-v15-x64-Setup.exe'
+$InstallerName = 'OpenWhispr-1.12.5-upstream-escape-v18-x64-Setup.exe'
 $Installer = Join-Path $Root "dist\$InstallerName"
 $Checksum = "$Installer.sha256"
+$BuildCommit = "$Installer.commit"
 $Repository = 'AKolenda/openwhispr-custom'
-$ReleaseTag = 'custom-v1.12.5-r15'
+$ReleaseTag = 'custom-v1.12.5-r18'
 
 function Invoke-Checked([string]$Program, [string[]]$Arguments) {
   & $Program @Arguments
@@ -54,6 +55,8 @@ try {
         throw "Required command is missing: $command"
       }
     }
+    $sourceCommit = & git.exe rev-parse --verify HEAD
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot identify the build commit.' }
     $nodeMajor = [int](& node.exe -p 'process.versions.node.split(".")[0]')
     if ($nodeMajor -ne 24) { throw "Node.js 24 is required. Found major version $nodeMajor." }
 
@@ -99,7 +102,7 @@ try {
     }
     Remove-Item -LiteralPath $rendererOutput -Recurse -Force -ErrorAction SilentlyContinue
     Invoke-Checked 'npm.cmd' @('run', 'build:renderer')
-    Remove-Item -LiteralPath $Installer, $Checksum, "$Installer.blockmap" -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $Installer, $Checksum, $BuildCommit, "$Installer.blockmap" -Force -ErrorAction SilentlyContinue
     Invoke-Checked 'npx.cmd' @('--no-install', 'electron-builder', '--win', 'nsis', '--x64',
       '--publish', 'never', '--config', 'electron-builder.routing-win.json')
 
@@ -108,11 +111,13 @@ try {
     }
     $hash = (Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash.ToLowerInvariant()
     Set-Content -LiteralPath $Checksum -Encoding ascii -Value "$hash  $InstallerName"
+    Set-Content -LiteralPath $BuildCommit -Encoding ascii -Value $sourceCommit
     Write-Host "Built: $Installer"
   }
 
   if ($PublishOnly) {
-    if (-not (Test-Path -LiteralPath $Installer) -or -not (Test-Path -LiteralPath $Checksum)) {
+    if (-not (Test-Path -LiteralPath $Installer) -or -not (Test-Path -LiteralPath $Checksum) -or
+        -not (Test-Path -LiteralPath $BuildCommit)) {
       throw 'Build artifacts are missing. Run this script without -PublishOnly first.'
     }
     Invoke-Checked 'gh.exe' @('auth', 'status')
@@ -121,8 +126,10 @@ try {
       Invoke-Checked 'gh.exe' @('release', 'upload', $ReleaseTag, $Installer, $Checksum,
         '--repo', $Repository, '--clobber')
     } else {
+      $sourceCommit = Get-Content -LiteralPath $BuildCommit -Raw
       Invoke-Checked 'gh.exe' @('release', 'create', $ReleaseTag, $Installer, $Checksum,
-        '--repo', $Repository, '--title', 'OpenWhispr 1.12.5 custom Windows build r15',
+        '--repo', $Repository, '--target', $sourceCommit.Trim(),
+        '--title', 'OpenWhispr 1.12.5 custom Windows build r18',
         '--notes-file', 'CUSTOM-BUILD.md')
     }
     Write-Host "Published: https://github.com/$Repository/releases/tag/$ReleaseTag"

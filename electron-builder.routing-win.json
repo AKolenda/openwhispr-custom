@@ -1,6 +1,6 @@
 {
   "extends": "./electron-builder.json",
-  "artifactName": "OpenWhispr-1.12.5-upstream-escape-v15-${arch}-Setup.${ext}",
+  "artifactName": "OpenWhispr-1.12.5-upstream-escape-v18-${arch}-Setup.${ext}",
   "win": {
     "target": [
       {
@@ -16,6 +16,7 @@
   },
   "extraMetadata": {
     "windowsTrayIdentity": true,
-    "openwhisprCommunityBuild": "upstream-provider-picker-escape-dictionary-xai-10"
+    "openwhisprRealtimeApproval": true,
+    "openwhisprCommunityBuild": "upstream-provider-picker-escape-dictionary-xai-stream-r18"
   }
 }
