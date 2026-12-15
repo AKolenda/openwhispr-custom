@@ -582,6 +582,7 @@ const DICTATION_MODEL_BUSY_WAIT_MS = 2000;
 const STREAMING_FINAL_QUIET_MS = 250;
 const STREAMING_FINAL_CEILING_MS = 2000;
 const MAX_CLEANUP_PREVIEWS = 3;
+const PRIORITY_RACE_DELAY_MS = 250;
 
 // Both realtime providers share the dictation realtime IPC surface and differ
 // only in the token-provider id. Forcing `provider` here (even though
@@ -6842,6 +6843,87 @@ class AudioManager {
     tryStart();
   }
 
+  // Only race confirmed text. The second call uses a spare prediction slot
+  // and the same single-POST guard as an early preview.
+  async _finishPriorityCleanup(text, model, agentName, config, wasCancelled, preview) {
+    const saved = useSettingsStore.getState();
+    const policy = usePolicyStore.getState();
+    const prompt = ReasoningService.getSystemPrompt(agentName, config);
+    const stillCurrent = () =>
+      !wasCancelled() &&
+      saved === useSettingsStore.getState() &&
+      policy === usePolicyStore.getState() &&
+      prompt === ReasoningService.getSystemPrompt(agentName, config);
+    const started = preview?.started ?? performance.now();
+    const pending = new Set();
+    const cancel = () => {
+      for (const id of pending) cancelRequest(id);
+    };
+    this._cancelCleanupRace = cancel;
+    const run = async (backup) => {
+      const requestId = crypto.randomUUID();
+      const release = trackRequest(requestId);
+      pending.add(requestId);
+      let scriptHandled = false;
+      try {
+        const result = await this.processWithReasoningModel(
+          text,
+          model,
+          agentName,
+          { ...config, requestId, ...(backup && { provider: "openai", previewPrompt: prompt }) },
+          {
+            wasCancelled,
+            onScriptHandled: () => {
+              scriptHandled = true;
+            },
+          }
+        );
+        return { result, scriptHandled, backup };
+      } finally {
+        pending.delete(requestId);
+        release();
+      }
+    };
+    let timer;
+    try {
+      const primary = preview
+        ? preview.result.then((result) => ({
+            result,
+            scriptHandled: preview.scriptHandled,
+            backup: false,
+          }))
+        : run(false);
+      const due = Math.max(0, PRIORITY_RACE_DELAY_MS - (performance.now() - started));
+      const first = await Promise.race([
+        primary,
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(null), due);
+        }),
+      ]);
+      if (first) return first;
+      if (!stillCurrent()) return await primary;
+      this._cleanupAttempts = (this._cleanupAttempts ?? 0) + 1;
+      const valid = async (call) => {
+        const answer = await call;
+        if (!hasTextContent(answer.result)) throw new Error("Empty cleanup");
+        // A settings change during the race must leave ordinary cleanup running.
+        if (answer.backup && !stillCurrent()) throw new Error("Stale cleanup");
+        return answer;
+      };
+      const winner = await Promise.any([valid(primary), valid(run(true))]).catch(() => primary);
+      logger.info(
+        "Priority cleanup race",
+        { backupWon: winner.backup, elapsedMs: Math.round(performance.now() - started) },
+        "streaming"
+      );
+      return winner;
+    } finally {
+      clearTimeout(timer);
+      cancel();
+      if (this._cancelCleanupRace === cancel) this._cancelCleanupRace = null;
+    }
+  }
+
   async stopStreamingRecording({ batchFallback = false } = {}) {
     if (this.streamingStartInProgress) {
       if (this.stopStreamingCaptureDuringStart()) return true;
@@ -6895,6 +6977,7 @@ class AudioManager {
   }
 
   _requestStreamingCancellation() {
+    this._cancelCleanupRace?.();
     this._acceptTailPreview = false;
     this._discardCleanupPreview();
     this._streamingCancellationGeneration += 1;
@@ -7570,53 +7653,78 @@ class AudioManager {
             "streaming"
           );
         } else if (route.kind === "cleanup") {
-          const effectiveModel = getEffectiveCleanupModel();
-          if (effectiveModel) {
+          // Tone capture can outlive a provider change. Read the model and
+          // eligibility together before deciding whether to add a second call.
+          const current = getSettings();
+          const cleanup =
+            providerName === "xai" ? selectResolvedLLMConfig(current, "dictationCleanup") : null;
+          const effectiveModel =
+            cleanup?.mode === "providers" ? cleanup.model : getEffectiveCleanupModel();
+          if (effectiveModel && current.useCleanupModel && !wasCancelled()) {
             const config = { ...route.config, toneStyle };
-            const preview = this._cleanupPreview;
-            let reasoned;
-            if (preview) {
-              const leadMs = Math.round(performance.now() - preview.started);
-              if (
-                !streamIncomplete &&
-                preview.text === finalText &&
-                preview.unchanged() &&
-                preview.agentName === agentName &&
-                preview.model === effectiveModel &&
-                preview.prompt === ReasoningService.getSystemPrompt(agentName, config)
-              ) {
-                const result = await preview.result;
-                if (
-                  hasTextContent(result) &&
-                  !wasCancelled() &&
-                  preview.unchanged() &&
-                  preview.prompt === ReasoningService.getSystemPrompt(agentName, config)
-                ) {
-                  reasoned = result;
-                  previewReused = true;
-                  scriptHandled = preview.scriptHandled;
-                }
-              }
-              logger.info(
-                "Speculative cleanup",
-                { reused: hasTextContent(reasoned), leadMs },
-                "streaming"
-              );
+            const canRace =
+              !streamIncomplete &&
+              cleanup?.mode === "providers" &&
+              cleanup.provider === "openai" &&
+              current.openaiCleanupServiceTier === "priority" &&
+              (this._cleanupAttempts ?? 0) < MAX_CLEANUP_PREVIEWS;
+            let preview = this._cleanupPreview;
+            const matches = () =>
+              !streamIncomplete &&
+              preview.text === finalText &&
+              preview.unchanged() &&
+              preview.agentName === agentName &&
+              preview.model === effectiveModel &&
+              preview.prompt === ReasoningService.getSystemPrompt(agentName, config);
+            if (preview && !matches()) {
               this._discardCleanupPreview();
+              preview = null;
             }
-            if (!hasTextContent(reasoned))
-              reasoned = await this.processWithReasoningModel(
-                finalText,
-                effectiveModel,
-                agentName,
-                config,
-                {
-                  wasCancelled,
-                  onScriptHandled: () => {
-                    scriptHandled = true;
-                  },
-                }
-              );
+            let reasoned;
+            if (canRace || preview) {
+              const leadMs = preview ? Math.round(performance.now() - preview.started) : 0;
+              const answer = canRace
+                ? await this._finishPriorityCleanup(
+                    finalText,
+                    effectiveModel,
+                    agentName,
+                    config,
+                    wasCancelled,
+                    preview
+                  )
+                : {
+                    result: await preview.result,
+                    scriptHandled: preview.scriptHandled,
+                    backup: false,
+                  };
+              if (!preview || (hasTextContent(answer.result) && !wasCancelled() && matches())) {
+                reasoned = answer.result;
+                previewReused = !!preview && !answer.backup;
+                scriptHandled = answer.scriptHandled;
+              }
+              if (preview) {
+                logger.info("Speculative cleanup", { reused: previewReused, leadMs }, "streaming");
+                this._discardCleanupPreview();
+              }
+            }
+            if ((!canRace || preview) && !hasTextContent(reasoned) && !wasCancelled()) {
+              // The implicit provider is resolved at dispatch. After waiting on a
+              // preview, use its current model too, or skip disabled cleanup.
+              const fallbackModel = preview ? getEffectiveCleanupModel() : effectiveModel;
+              if (fallbackModel && getSettings().useCleanupModel)
+                reasoned = await this.processWithReasoningModel(
+                  finalText,
+                  fallbackModel,
+                  agentName,
+                  config,
+                  {
+                    wasCancelled,
+                    onScriptHandled: () => {
+                      scriptHandled = true;
+                    },
+                  }
+                );
+            }
             if (hasTextContent(reasoned)) finalText = reasoned;
             logger.info(
               "Streaming BYOK reasoning complete",
