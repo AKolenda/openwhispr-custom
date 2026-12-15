@@ -1273,7 +1273,13 @@ int main(int argc, char *argv[]) {
     }
 
     if (target_window != None) {
-        activate_window(dpy, target_window);
+        /* A paste normally goes back to the window that already has keyboard
+         * focus. Only pay for a window-manager round trip if it moved. */
+        Window focused;
+        int revert;
+        XGetInputFocus(dpy, &focused, &revert);
+        if (copy_mode || focused != target_window)
+            activate_window(dpy, target_window);
     }
 
     paste_mode_t mode = resolve_paste_mode(force_terminal, force_shift_insert, target_window);
@@ -1283,11 +1289,8 @@ int main(int argc, char *argv[]) {
         KeyCode insert = XKeysymToKeycode(dpy, XK_Insert);
 
         XTestFakeKeyEvent(dpy, shift, True, CurrentTime);
-        usleep(8000);
         XTestFakeKeyEvent(dpy, insert, True, CurrentTime);
-        usleep(8000);
         XTestFakeKeyEvent(dpy, insert, False, CurrentTime);
-        usleep(8000);
         XTestFakeKeyEvent(dpy, shift, False, CurrentTime);
     } else {
         const int use_shift = (mode == PASTE_MODE_CTRL_SHIFT_V);
@@ -1298,18 +1301,21 @@ int main(int argc, char *argv[]) {
         XTestFakeKeyEvent(dpy, ctrl, True, CurrentTime);
         if (use_shift)
             XTestFakeKeyEvent(dpy, shift, True, CurrentTime);
-        usleep(8000);
+        if (copy_mode) usleep(8000);
         XTestFakeKeyEvent(dpy, key, True, CurrentTime);
-        usleep(8000);
+        if (copy_mode) usleep(8000);
         XTestFakeKeyEvent(dpy, key, False, CurrentTime);
-        usleep(8000);
+        if (copy_mode) usleep(8000);
         if (use_shift)
             XTestFakeKeyEvent(dpy, shift, False, CurrentTime);
         XTestFakeKeyEvent(dpy, ctrl, False, CurrentTime);
     }
 
+    /* XTest requests run in order on one connection. Sleeping between
+     * buffered requests delays the entire chord. Give the target time to
+     * publish a selection only when the caller will read it back (copy). */
     XFlush(dpy);
-    usleep(20000);
+    if (copy_mode) usleep(20000);
     XCloseDisplay(dpy);
     if (copy_mode) printf("COPY_OK\n");
     return 0;

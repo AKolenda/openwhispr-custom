@@ -132,20 +132,23 @@ function writeClipboardInRenderer(webContents, text) {
 // wl-copy exits only once the compositor has taken the selection, a round trip a
 // loaded or cold system can stretch past 50 ms. Where wl-copy is required (#2621), a
 // write killed early holds the paste back, so it gets the other clipboard tools' 200 ms.
-const WL_COPY_TIMEOUT_MS = 200;
+const CLIPBOARD_WRITE_TIMEOUT_MS = 200;
 
 // The text goes on stdin, never in the arguments: every account on the machine can
-// read /proc/<pid>/cmdline, and wl-copy's forked child keeps its arguments for as long
-// as it owns the selection (Linux also refuses one of 128 KiB or more). Typed, so
-// wl-copy doesn't run xdg-mime to sniff it. stdout and stderr are ignored: the forked
-// child keeps them open while it owns the selection, and spawnSync would wait on a
-// pipe until the timeout killed it.
-function spawnWlCopy(flags, text) {
-  return spawnSync("wl-copy", [...flags, "--type", "text/plain"], {
+// read /proc/<pid>/cmdline. Selection owners like xclip and wl-copy fork a child
+// that keeps stdout and stderr open. With pipes, spawnSync waits for that child
+// until the timeout, even when the parent finished writing in a few milliseconds.
+function writeSelection(command, args, text) {
+  return spawnSync(command, args, {
     input: text,
     stdio: ["pipe", "ignore", "ignore"],
-    timeout: WL_COPY_TIMEOUT_MS,
+    timeout: CLIPBOARD_WRITE_TIMEOUT_MS,
   });
+}
+
+function spawnWlCopy(flags, text) {
+  // Supplying the type keeps wl-copy from running xdg-mime to sniff it.
+  return writeSelection("wl-copy", [...flags, "--type", "text/plain"], text);
 }
 
 class ClipboardManager {
@@ -242,20 +245,14 @@ class ClipboardManager {
 
     if (this.commandExists("xclip")) {
       try {
-        const result = spawnSync("xclip", ["-selection", "primary"], {
-          input: text,
-          timeout: 200,
-        });
+        const result = writeSelection("xclip", ["-selection", "primary"], text);
         if (result.status === 0) return false;
       } catch {}
     }
 
     if (this.commandExists("xsel")) {
       try {
-        const result = spawnSync("xsel", ["--primary", "--input"], {
-          input: text,
-          timeout: 200,
-        });
+        const result = writeSelection("xsel", ["--primary", "--input"], text);
         if (result.status === 0) return false;
       } catch {}
     }
@@ -1715,10 +1712,12 @@ class ClipboardManager {
     const originalPrimary = options.originalPrimary ?? null;
     const expectedText = options.expectedClipboardText;
     const xdotoolExists = this.commandExists("xdotool");
-    const wtypeExists = this.commandExists("wtype");
-    const ydotoolExists = this.commandExists("ydotool");
-    const ydotoolDaemonRunning = ydotoolExists && this._isYdotoolDaemonRunning();
+    const wtypeExists = isWayland && this.commandExists("wtype");
     const linuxFastPaste = this.resolveLinuxFastPasteBinary();
+    // Only Wayland can use ydotool ahead of the native helper. On X11,
+    // defer the synchronous executable and daemon probes until fallback.
+    const waylandYdotool =
+      isWayland && this.commandExists("ydotool") && this._isYdotoolDaemonRunning();
 
     debugLogger.debug(
       "Linux paste environment",
@@ -1732,8 +1731,7 @@ class ClipboardManager {
         canAccessUinput: this._canAccessUinput(),
         xdotoolExists,
         wtypeExists,
-        ydotoolExists,
-        ydotoolDaemonRunning,
+        waylandYdotool,
         display: process.env.DISPLAY,
         waylandDisplay: process.env.WAYLAND_DISPLAY,
         xdgSessionType: process.env.XDG_SESSION_TYPE,
@@ -2128,7 +2126,7 @@ class ClipboardManager {
         // paste. On GNOME, Mutter can take 150–500 ms to pick up a hotplugged device, but the
         // binary destroys its device ~100 ms after creation and exits 0 regardless,
         // so the keystrokes are dropped and the fallbacks never run (#956).
-        if ((isGnome || isKde) && ydotoolDaemonRunning) {
+        if ((isGnome || isKde) && waylandYdotool) {
           ydotoolAttempted = true;
           try {
             await this._runLinuxPasteCommand("ydotool", buildYdotoolArgs(), "ydotool", options);
@@ -2244,6 +2242,10 @@ class ClipboardManager {
         ? "ctrl+shift+v"
         : "ctrl+v";
 
+    const ydotoolExists = this.commandExists("ydotool");
+    const ydotoolDaemonRunning = isWayland
+      ? waylandYdotool
+      : ydotoolExists && this._isYdotoolDaemonRunning();
     const canUseYdotool = ydotoolDaemonRunning;
     const canUseXdotool = isWayland ? xwaylandAvailable && xdotoolExists : xdotoolExists;
 
