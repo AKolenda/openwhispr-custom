@@ -12,6 +12,7 @@ import {
 import { selfHostedSttRequest } from "./selfHostedSttHeaders.js";
 import i18n from "../i18n";
 import { prewarmCleanupConnection } from "../services/ai/cleanupPreconnect";
+import { API_ENDPOINTS } from "../config/constants";
 import ReasoningService from "../services/ReasoningService";
 import {
   EMPTY_OUTPUT_MESSAGE_KEY,
@@ -585,6 +586,28 @@ const MAX_CLEANUP_PREVIEWS = 3;
 // Count the preview's head start. A call already in flight through Grok's
 // final round trip can use a spare slot as soon as the words are confirmed.
 const PRIORITY_RACE_DELAY_MS = 100;
+
+// getSettings can return a new policy overlay on every read. Compare the
+// underlying immutable snapshots across async lookups instead.
+function captureCleanupSettings() {
+  const settings = useSettingsStore.getState();
+  const policy = usePolicyStore.getState();
+  return () => settings === useSettingsStore.getState() && policy === usePolicyStore.getState();
+}
+
+function canCheckCleanup(settings) {
+  return (
+    settings.useCleanupModel &&
+    settings.cleanupMode === "providers" &&
+    settings.cleanupProvider === "openai" &&
+    settings.cleanupModel === "gpt-5.6-sol" &&
+    settings.cleanupReasoningEffort === "none" &&
+    settings.openaiCleanupServiceTier === "priority" &&
+    API_ENDPOINTS.OPENAI_BASE === "https://api.openai.com/v1" &&
+    usePolicyStore.getState().status === "unmanaged" &&
+    getManagedScopeResolution("dictationCleanup", settings.enterpriseSetupMode).kind === "manual"
+  );
+}
 
 // Both realtime providers share the dictation realtime IPC surface and differ
 // only in the token-provider id. Forcing `provider` here (even though
@@ -1511,6 +1534,8 @@ class AudioManager {
     this._activeStreamingSessionId = null;
     this._activeStreamingProviderName = null;
     this._activeStreamingConfig?.unsubscribeAccountRetirement?.();
+    if (this._activeStreamingConfig?.cleanupApprovalId)
+      window.electronAPI.cancelCleanupApproval(this._activeStreamingConfig.cleanupApprovalId);
     if (this._activeStreamingConfig?.sarvamCaptureId)
       window.electronAPI?.releaseSarvamDictation?.(this._activeStreamingConfig.sarvamCaptureId);
     this._activeStreamingConfig = null;
@@ -6437,6 +6462,14 @@ class AudioManager {
         // Decided from the credentials this session opens with, so a mode
         // switch before stop cannot move its words in or out of Cloud usage.
         this._streamingMeteredByCloud = isCloudMeteredStream(sessionOptions);
+        if (
+          providerName === "xai" &&
+          !this.voiceAgentRequested &&
+          !this.translationRequested &&
+          window.electronAPI?.approveCleanup &&
+          canCheckCleanup(streamingSettings)
+        )
+          sessionOptions.cleanupApproval = true;
         if (providerName === "sarvam") {
           this._activeStreamingConfig.sarvamMode = sessionOptions.sarvamMode;
           sessionOptions.sarvamCaptureId = this._activeStreamingConfig.sarvamCaptureId;
@@ -6801,14 +6834,9 @@ class AudioManager {
       if (route.kind !== "cleanup") return;
       const requestId = crypto.randomUUID();
 
-      // getSettings can return a new policy overlay on every read. Compare
-      // the underlying immutable snapshots instead.
-      const saved = useSettingsStore.getState();
-      const policy = usePolicyStore.getState();
       const preview = {
         text,
-        unchanged: () =>
-          saved === useSettingsStore.getState() && policy === usePolicyStore.getState(),
+        unchanged: captureCleanupSettings(),
         agentName,
         model: cleanup.model,
         requestId,
@@ -6859,24 +6887,40 @@ class AudioManager {
     tryStart();
   }
 
-  // Only race confirmed text. The second call uses a spare prediction slot
-  // and the same single-POST guard as an early preview.
+  // Only race confirmed text. Both kinds of backup use one spare prediction slot.
   async _finishPriorityCleanup(text, model, agentName, config, wasCancelled, preview) {
-    const saved = useSettingsStore.getState();
-    const policy = usePolicyStore.getState();
+    const unchanged = captureCleanupSettings();
     const prompt = ReasoningService.getSystemPrompt(agentName, config);
+    const started = preview?.started ?? performance.now();
+    // On quick stops the rewrite has almost no head start. Race a short
+    // verdict in the existing backup slot. Keep the usual backup for a
+    // rewrite that's already well under way.
+    const approvalId = this._activeStreamingConfig?.cleanupApprovalId;
+    const approval =
+      !!approvalId &&
+      canCheckCleanup(getSettings()) &&
+      !this.voiceAgentRequested &&
+      !this.translationRequested &&
+      model === "gpt-5.6-sol" &&
+      config.reasoningEffort === "none" &&
+      !config.cleanupScript &&
+      performance.now() - started < PRIORITY_RACE_DELAY_MS;
     const stillCurrent = () =>
       !wasCancelled() &&
-      saved === useSettingsStore.getState() &&
-      policy === usePolicyStore.getState() &&
+      unchanged() &&
+      (!approval || canCheckCleanup(getSettings())) &&
       prompt === ReasoningService.getSystemPrompt(agentName, config);
-    const started = preview?.started ?? performance.now();
     const pending = new Set();
     const cancel = () => {
       for (const id of pending) cancelRequest(id);
+      if (approval) window.electronAPI.cancelCleanupApproval(approvalId);
     };
     this._cancelCleanupRace = cancel;
     const run = async (backup) => {
+      if (backup && approval) {
+        const approved = await window.electronAPI.approveCleanup(approvalId, text, prompt);
+        return { result: approved === true ? text : null, scriptHandled: false, backup };
+      }
       const requestId = crypto.randomUUID();
       const release = trackRequest(requestId);
       pending.add(requestId);
@@ -6886,7 +6930,11 @@ class AudioManager {
           text,
           model,
           agentName,
-          { ...config, requestId, ...(backup && { provider: "openai", previewPrompt: prompt }) },
+          {
+            ...config,
+            requestId,
+            ...(backup && { provider: "openai", previewPrompt: prompt }),
+          },
           {
             wasCancelled,
             onScriptHandled: () => {
@@ -6909,7 +6957,9 @@ class AudioManager {
             backup: false,
           }))
         : run(false);
-      const due = Math.max(0, PRIORITY_RACE_DELAY_MS - (performance.now() - started));
+      const due = approval
+        ? 0
+        : Math.max(0, PRIORITY_RACE_DELAY_MS - (performance.now() - started));
       const first = await Promise.race([
         primary,
         new Promise((resolve) => {
@@ -6929,7 +6979,7 @@ class AudioManager {
       const winner = await Promise.any([valid(primary), valid(run(true))]).catch(() => primary);
       logger.info(
         "Priority cleanup race",
-        { backupWon: winner.backup, elapsedMs: Math.round(performance.now() - started) },
+        { backupWon: winner.backup, approval, elapsedMs: Math.round(performance.now() - started) },
         "streaming"
       );
       return winner;
@@ -7211,6 +7261,8 @@ class AudioManager {
     const checkPreview = (settled) => {
       if (this._activeStreamingSessionId !== sessionId) return settled;
       this._acceptTailPreview = false;
+      if (settled?.cleanupApprovalId && this._activeStreamingConfig)
+        this._activeStreamingConfig.cleanupApprovalId = settled.cleanupApprovalId;
       if (
         this._cleanupPreview &&
         (!settled?.complete || this._cleanupPreview.text !== settled.text)
@@ -7407,6 +7459,10 @@ class AudioManager {
       "streaming"
     );
 
+    // Route and tone can both predate an async lookup. Only race calls built
+    // under the same settings and policy as the final cleanup request.
+    const approvalRouteUnchanged =
+      this._activeStreamingConfig?.cleanupApprovalId && captureCleanupSettings();
     const stSettings = getSettings();
     const meteredByCloud = this._streamingMeteredByCloud;
     const streamingSttModel =
@@ -7680,6 +7736,7 @@ class AudioManager {
               cleanup?.mode === "providers" &&
               cleanup.provider === "openai" &&
               current.openaiCleanupServiceTier === "priority" &&
+              (!approvalRouteUnchanged || approvalRouteUnchanged()) &&
               (this._cleanupAttempts ?? 0) < MAX_CLEANUP_PREVIEWS;
             let preview = this._cleanupPreview;
             const matches = () =>

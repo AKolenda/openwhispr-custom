@@ -301,6 +301,8 @@ const { getRelaunchOptions, getRelaunchWaiter } = require("./autoStartPolicy");
 const HyprlandShortcutManager = require("./hyprlandShortcut");
 const AssemblyAiStreaming = require("./assemblyAiStreaming");
 const XaiStreaming = require("./xaiStreaming");
+const OpenAICleanupApproval = require("./openaiCleanupApproval");
+const { openwhisprRealtimeApproval } = require("../../package.json");
 const { i18nMain, changeLanguage } = require("./i18nMain");
 const DeepgramStreaming = require("./deepgramStreaming");
 const {
@@ -2315,6 +2317,7 @@ class IPCHandlers {
   }
 
   _stopRemoteProductWork() {
+    this._cleanupApproval?.close();
     this._remoteProductRetirement?.abort();
     this._remoteProductRetirement = new AbortController();
     for (const controller of this.enterpriseStreamAborts?.values() ?? []) controller.abort();
@@ -3119,6 +3122,7 @@ class IPCHandlers {
       const result = this.environmentManager[saver](key);
       if (changed) {
         credentialGeneration += 1;
+        this._cleanupApproval?.close();
         if (storeKey === "sarvamApiKey") sarvamKeyGeneration += 1;
       }
       return result;
@@ -9807,6 +9811,7 @@ class IPCHandlers {
       },
       getScope,
       broadcast: (snapshot, updatePolicy) => {
+        if (this._cleanupApproval?.policy !== snapshot) this._cleanupApproval?.close();
         // Known restrictions still apply while the workspace decision is pending.
         if (snapshot.status !== "loading" || !snapshot.deviceReady || snapshot.policy)
           this._audioFeaturePolicy?.update(snapshot);
@@ -17263,9 +17268,29 @@ class IPCHandlers {
       return { success: true };
     });
 
+    ipcMain.handle("approve-cleanup", async (event, id, text, prompt) => {
+      const check = this._cleanupApproval;
+      if (!check || check.id !== id || check.owner !== event.sender) return false;
+      const { policy, matchesKey } = check;
+      const current = () =>
+        check === this._cleanupApproval &&
+        check.credentialGeneration === credentialGeneration &&
+        matchesKey(this.environmentManager.getOpenAIKey()) &&
+        event.sender === this.windowManager.mainWindow?.webContents &&
+        policy === this.effectivePolicyManager.getCurrent();
+      return current() && (await check.check(text, prompt)) && current();
+    });
+
+    ipcMain.on("cancel-cleanup-approval", (event, id) => {
+      const check = this._cleanupApproval;
+      if (check && check.id === id && check.owner === event.sender) check.close();
+    });
+
     ipcMain.handle("xai-streaming-start", async (event, options = {}) => {
       try {
         const win = BrowserWindow.fromWebContents(event.sender);
+        this._cleanupApproval?.close();
+        this._cleanupApproval = null;
         this.xaiStreaming?.disconnect();
         const client = new XaiStreaming();
         this.xaiStreaming = client;
@@ -17283,6 +17308,26 @@ class IPCHandlers {
           language: await xaiStreamingLanguage(options.language),
           keyterms: options.keyterms,
         });
+        if (
+          openwhisprRealtimeApproval === true &&
+          options.cleanupApproval === true &&
+          client === this.xaiStreaming &&
+          event.sender === this.windowManager.mainWindow?.webContents
+        ) {
+          try {
+            const policy = this.effectivePolicyManager.getCurrent();
+            const key = this.environmentManager.getOpenAIKey();
+            if (key && policy.status === "unmanaged")
+              this._cleanupApproval = new OpenAICleanupApproval(
+                key,
+                event.sender,
+                policy,
+                credentialGeneration
+              );
+          } catch {
+            // An unavailable check must never interrupt microphone capture.
+          }
+        }
         debugLogger.debug("xAI streaming started", {}, "streaming");
         return { success: true };
       } catch (error) {
@@ -17299,21 +17344,29 @@ class IPCHandlers {
       }
     });
 
-    ipcMain.handle("xai-streaming-finalize", async () => {
-      if (!this.xaiStreaming) return { text: "", complete: false };
+    ipcMain.handle("xai-streaming-finalize", async (event) => {
+      const client = this.xaiStreaming;
+      if (!client) return { text: "", complete: false };
       const started = Date.now();
-      const result = await this.xaiStreaming.finish();
+      const result = await client.finish();
       debugLogger.debug(
         "xAI streaming finalized",
         { ms: Date.now() - started, complete: result.complete, error: result.error },
         "streaming"
       );
+      const check = this._cleanupApproval;
+      if (client === this.xaiStreaming && check?.owner === event.sender) {
+        const cleanupApprovalId = check.confirm(result);
+        if (cleanupApprovalId) return { ...result, cleanupApprovalId };
+      }
       return result;
     });
 
     ipcMain.handle("xai-streaming-stop", async () => {
       const client = this.xaiStreaming;
       this.xaiStreaming = null;
+      // Stop normally precedes cleanup. Only keep a confirmed check alive.
+      if (!this._cleanupApproval?.text) this._cleanupApproval?.close();
       const result = client ? client.disconnect() : { text: "" };
       return { success: true, ...result };
     });
