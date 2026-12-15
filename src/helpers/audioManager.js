@@ -1501,6 +1501,7 @@ class AudioManager {
   _endStreamingSession(sessionId) {
     if (this._activeStreamingSessionId !== sessionId) return;
     this._discardCleanupPreview();
+    this._acceptTailPreview = false;
     this._cleanupAttempts = 0;
     this._lastSpeechAt = undefined;
     this._activeStreamingSessionId = null;
@@ -6295,7 +6296,13 @@ class AudioManager {
       const partialCleanup = provider.onPartial((text) => {
         if (!ownsSession()) return;
         this.streamingPartialText = text;
-        if (providerName === "xai" && this.isRecording) this._scheduleCleanupPreview();
+        if (providerName === "xai" && !startWasCancelled()) {
+          if (this.isRecording) this._scheduleCleanupPreview();
+          else if (this._acceptTailPreview) {
+            const updated = [this.streamingFinalText, text].filter(Boolean).join(" ");
+            if (updated !== this._previewText) this._scheduleCleanupPreview(true);
+          }
+        }
         this.streamingTextBump?.();
         this.onPartialTranscript?.(text);
       });
@@ -6746,17 +6753,23 @@ class AudioManager {
     // attempt in this recording's budget even if it never answered.
     this._discardCleanupPreview();
     this._previewText = text;
-    if (!text.trim() || !this.isRecording || this._streamingFailoverReason) return;
+    if (!text.trim() || this._streamingFailoverReason) return;
     const attempts = this._cleanupAttempts ?? 0;
     const settled = !this.streamingPartialText;
-    // Reserve the last chance for a settled utterance or hotkey release.
-    if (attempts >= MAX_CLEANUP_PREVIEWS - (released || settled ? 0 : 1)) return;
+    // A settled utterance can still be mid-dictation. Keep one attempt
+    // for the stop hotkey or the last update while audio.done is in flight.
+    if (attempts >= MAX_CLEANUP_PREVIEWS - (released ? 0 : 1)) return;
     // Count quiet audio while Grok is still preparing its update. A settled
     // utterance is a better end signal than an unfinished phrase.
-    const quietMs = settled ? 100 : /[.!?。！？]$/u.test(text) ? 160 : 320;
+    const quietMs = settled ? 0 : /[.!?。！？]$/u.test(text) ? 80 : 220;
     const changedAt = performance.now();
     const start = () => {
-      if (!this.isRecording || this._streamingFailoverReason || !this._recordingOwner?.()) return;
+      if (
+        !(this.isRecording || (released && this._acceptTailPreview)) ||
+        this._streamingFailoverReason ||
+        !this._recordingOwner?.()
+      )
+        return;
       if (this.voiceAgentRequested || this.translationRequested) return;
       const remaining = quietMs - (performance.now() - (this._lastSpeechAt ?? changedAt));
       if (!released && remaining > 0) {
@@ -6826,8 +6839,7 @@ class AudioManager {
         this._discardCleanupPreview();
       }
     };
-    if (released || settled) tryStart();
-    else this._previewTimer = setTimeout(tryStart, 60);
+    tryStart();
   }
 
   async stopStreamingRecording({ batchFallback = false } = {}) {
@@ -6883,6 +6895,7 @@ class AudioManager {
   }
 
   _requestStreamingCancellation() {
+    this._acceptTailPreview = false;
     this._discardCleanupPreview();
     this._streamingCancellationGeneration += 1;
     this._cancelPendingStreamingFinal?.();
@@ -7047,8 +7060,13 @@ class AudioManager {
       return true;
     };
 
-    if (providerName === "xai" && !delivery.batchFallback && !wasCancelled())
-      this._scheduleCleanupPreview(true);
+    if (providerName === "xai" && !delivery.batchFallback && !wasCancelled()) {
+      this._acceptTailPreview = true;
+      // After two attempts keep the last slot for a changed partial during
+      // the flush. Identical updates must not spend it on the stale prefix.
+      if ((this._cleanupAttempts ?? 0) < MAX_CLEANUP_PREVIEWS - 1)
+        this._scheduleCleanupPreview(true);
+    }
     const stoppedCapture = this._earlyStreamingCaptureStop;
 
     // Enter processing synchronously, before any mic/provider await. This is
@@ -7095,8 +7113,9 @@ class AudioManager {
     };
     // The acknowledgment may arrive while fallback audio is still merging.
     const checkPreview = (settled) => {
+      if (this._activeStreamingSessionId !== sessionId) return settled;
+      this._acceptTailPreview = false;
       if (
-        this._activeStreamingSessionId === sessionId &&
         this._cleanupPreview &&
         (!settled?.complete || this._cleanupPreview.text !== settled.text)
       )
