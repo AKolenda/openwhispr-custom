@@ -2,6 +2,7 @@ const { clipboard, systemPreferences } = require("electron");
 const { spawn, spawnSync } = require("child_process");
 const { randomUUID } = require("crypto");
 const { killProcess } = require("../utils/process");
+const { isExecutableFile } = require("../utils/serverUtils");
 const path = require("path");
 const fs = require("fs");
 const os = require("os");
@@ -224,13 +225,20 @@ class ClipboardManager {
 
   // PRIMARY selection (X11's "highlight to copy") is what terminals like alacritty,
   // foot, konsole, xterm, and st bind Shift+Insert to. Mirror the transcription
-  // there so Shift+Insert pastes reliably regardless of which selection the
-  // terminal uses. Falls through wl-copy → xclip → xsel → Electron's selection
-  // target so we cover Wayland, X11, and XWayland setups. True when wl-copy wrote
-  // the Wayland primary selection.
+  // there so Shift+Insert works regardless of which selection the terminal uses.
+  // True only when wl-copy wrote the Wayland primary selection.
   _writePrimarySelection(text) {
     const { isWayland, isKde } = getLinuxSessionInfo();
     if (process.platform !== "linux" && !isWayland) return false;
+
+    // On native X11, Electron can own both selections without a helper
+    // process. Keep the external tools for failed writes and XWayland.
+    if (!isWayland) {
+      try {
+        clipboard.writeText(text, "selection");
+        if (clipboard.readText("selection") === text) return false;
+      } catch {}
+    }
 
     if (isWayland && this.commandExists("wl-copy")) {
       try {
@@ -267,6 +275,13 @@ class ClipboardManager {
     if (process.platform !== "linux") return null;
 
     const { isWayland } = getLinuxSessionInfo();
+    // A synchronous xclip read can't be served while this same main process
+    // owns PRIMARY and is waiting for xclip to exit.
+    if (!isWayland) {
+      try {
+        return clipboard.readText("selection");
+      } catch {}
+    }
 
     if (isWayland && this.commandExists("wl-paste")) {
       try {
@@ -929,6 +944,34 @@ class ClipboardManager {
     return { type: "text", data: this._readWaylandClipboardText() ?? text };
   }
 
+  _restoreX11Clipboard(original, originalPrimary, expectedText) {
+    // Chromium can also publish a CLIPBOARD restore to PRIMARY. Save a
+    // selection made meanwhile, then recheck CLIPBOARD after the potentially
+    // blocking read from another X11 client.
+    const current = originalPrimary != null ? this._readPrimarySelection() : null;
+    if (typeof expectedText === "string") {
+      try {
+        if (clipboard.readText() !== expectedText) return;
+      } catch {
+        return;
+      }
+    }
+    this._restoreClipboard(original);
+    if (current == null) return;
+    const primary = current === expectedText ? originalPrimary : current;
+    const mirrored = original.type === "text" ? original.data : original.data?.text;
+    const after = this._readPrimarySelection();
+    if (after !== primary && (after === expectedText || after === mirrored))
+      this._writePrimarySelection(primary);
+  }
+
+  _restorePrimaryIfUnchanged(originalPrimary, expectedText) {
+    // A new copy may have replaced only CLIPBOARD. PRIMARY can still
+    // contain the dictation even when the clipboard restore was skipped.
+    if (originalPrimary != null && this._readPrimarySelection() === expectedText)
+      this._writePrimarySelection(originalPrimary);
+  }
+
   _restoreClipboard(original) {
     if (!original) return;
     // The KDE save trusts Wayland text that differs from X11's, so replace the transcript or
@@ -1013,23 +1056,19 @@ class ClipboardManager {
     if (cached && now < cached.expiresAt) {
       return cached.exists;
     }
+    // Avoid a synchronous shell on the X11 paste path. Keep compositor
+    // dependency probes (including a newly installed wl-copy) unchanged.
+    let exists = false;
     try {
-      const res = spawnSync("sh", ["-c", `command -v ${cmd}`], {
-        stdio: "ignore",
-      });
-      const exists = res.status === 0;
-      this.commandAvailabilityCache.set(cmd, {
-        exists,
-        expiresAt: now + CACHE_TTL_MS,
-      });
-      return exists;
-    } catch {
-      this.commandAvailabilityCache.set(cmd, {
-        exists: false,
-        expiresAt: now + CACHE_TTL_MS,
-      });
-      return false;
-    }
+      exists =
+        process.platform === "linux" && !this._isWayland()
+          ? (process.env.PATH ?? "/usr/bin:/bin")
+              .split(path.delimiter)
+              .some((dir) => isExecutableFile(`${dir || "."}/${cmd}`))
+          : spawnSync("sh", ["-c", `command -v ${cmd}`], { stdio: "ignore" }).status === 0;
+    } catch {}
+    this.commandAvailabilityCache.set(cmd, { exists, expiresAt: now + CACHE_TTL_MS });
+    return exists;
   }
 
   async pasteText(text, options = {}) {
@@ -1216,18 +1255,14 @@ class ClipboardManager {
                 this._readWaylandClipboardText() !== text
               )
                 return;
-              if (platform === "linux" && this._isWayland() && originalClipboard.type === "text") {
+              if (platform === "linux" && !this._isWayland()) {
+                this._restoreX11Clipboard(originalClipboard, originalPrimary, text);
+              } else if (platform === "linux" && originalClipboard.type === "text") {
                 this._writeClipboardWayland(originalClipboard.data, webContents);
               } else this._restoreClipboard(originalClipboard);
             },
           });
-          if (
-            platform === "linux" &&
-            originalPrimary != null &&
-            this._readPrimarySelection() === text
-          ) {
-            this._writePrimarySelection(originalPrimary);
-          }
+          if (platform === "linux") this._restorePrimaryIfUnchanged(originalPrimary, text);
         })();
         return {
           pasted: false,
@@ -1740,14 +1775,16 @@ class ClipboardManager {
       "clipboard"
     );
 
-    const restoreClipboard = () => {
+    const restoreClipboard = async () => {
       const delay = isKde && isWayland ? RESTORE_DELAYS.linux_kde_wayland : RESTORE_DELAYS.linux;
       if (originalClipboard != null) {
-        return this._restoreClipboardAfterDelay(originalClipboard, {
+        await this._restoreClipboardAfterDelay(originalClipboard, {
           delayMs: delay,
           expectedText,
           restore: () => {
-            if (isWayland && originalClipboard.type === "text") {
+            if (!isWayland)
+              return this._restoreX11Clipboard(originalClipboard, originalPrimary, expectedText);
+            if (originalClipboard.type === "text") {
               this._writeClipboardWayland(originalClipboard.data, webContents);
             } else {
               this._restoreClipboard(originalClipboard);
@@ -1757,6 +1794,8 @@ class ClipboardManager {
             }
           },
         });
+        if (!isWayland) this._restorePrimaryIfUnchanged(originalPrimary, expectedText);
+        return;
       }
       if (originalPrimary != null) {
         return this._restoreClipboardAfterDelay(
