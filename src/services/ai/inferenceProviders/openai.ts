@@ -262,8 +262,9 @@ export const openaiProvider: InferenceProvider = {
           base,
         });
       } else {
-        // Probe the resolved /v1 base only. A typed path is confirmed by inference.
-        if (base === openAiBase) await detectServerType(base);
+        // Only a user-supplied server needs llama.cpp discovery. Probing
+        // OpenAI would serialize a /models round trip before the first POST.
+        if (isCustomProvider && base === openAiBase) await detectServerType(base);
         for (const candidate of getEndpointCandidates(base)) {
           endpointCandidates.push({ ...candidate, base });
         }
@@ -542,6 +543,8 @@ export const openaiProvider: InferenceProvider = {
 
     logger.logReasoning("OPENAI_RAW_RESPONSE", {
       model,
+      serviceTier: response?.service_tier,
+      reasoningEffort: response?.reasoning?.effort,
       format: isResponsesApi ? "responses" : isChatCompletions ? "chat_completions" : "unknown",
       hasOutput: isResponsesApi,
       outputLength: isResponsesApi ? response.output.length : 0,

@@ -582,7 +582,9 @@ const DICTATION_MODEL_BUSY_WAIT_MS = 2000;
 const STREAMING_FINAL_QUIET_MS = 250;
 const STREAMING_FINAL_CEILING_MS = 2000;
 const MAX_CLEANUP_PREVIEWS = 3;
-const PRIORITY_RACE_DELAY_MS = 250;
+// Count the preview's head start. A call already in flight through Grok's
+// final round trip can use a spare slot as soon as the words are confirmed.
+const PRIORITY_RACE_DELAY_MS = 100;
 
 // Both realtime providers share the dictation realtime IPC surface and differ
 // only in the token-provider id. Forcing `provider` here (even though
@@ -1505,6 +1507,7 @@ class AudioManager {
     this._acceptTailPreview = false;
     this._cleanupAttempts = 0;
     this._lastSpeechAt = undefined;
+    this._partialSpeechWindows = 0;
     this._activeStreamingSessionId = null;
     this._activeStreamingProviderName = null;
     this._activeStreamingConfig?.unsubscribeAccountRetirement?.();
@@ -6298,6 +6301,7 @@ class AudioManager {
         if (!ownsSession()) return;
         this.streamingPartialText = text;
         if (providerName === "xai" && !startWasCancelled()) {
+          this._partialSpeechWindows = this._streamingSpeechGateState?.speechWindowCount ?? 0;
           if (this.isRecording) this._scheduleCleanupPreview();
           else if (this._acceptTailPreview) {
             const updated = [this.streamingFinalText, text].filter(Boolean).join(" ");
@@ -6750,12 +6754,14 @@ class AudioManager {
     const text = [this.streamingFinalText, this.streamingPartialText].filter(Boolean).join(" ");
     if (!released && this.streamingPartialText && this._previewText === text) return;
     if (this._cleanupPreview?.text === text) return;
+    const attempts = this._cleanupAttempts ?? 0;
+    // Keep the last slot for a changed partial during audio.done.
+    if (released && attempts >= MAX_CLEANUP_PREVIEWS - 1 && this._previewText === text) return;
     // The previous request may already be billed. Abort it, but keep its
     // attempt in this recording's budget even if it never answered.
     this._discardCleanupPreview();
     this._previewText = text;
     if (!text.trim() || this._streamingFailoverReason) return;
-    const attempts = this._cleanupAttempts ?? 0;
     const settled = !this.streamingPartialText;
     // A settled utterance can still be mid-dictation. Keep one attempt
     // for the stop hotkey or the last update while audio.done is in flight.
@@ -6764,6 +6770,14 @@ class AudioManager {
     // utterance is a better end signal than an unfinished phrase.
     const quietMs = settled ? 0 : /[.!?。！？]$/u.test(text) ? 80 : 220;
     const changedAt = performance.now();
+    // The timer, worklet flush and tone lookup can all outlive the guess.
+    // Let a fresh Grok update rearm it, even if the same words come back.
+    const dropStalePartial = () => {
+      const spoken = this._streamingSpeechGateState?.speechWindowCount ?? 0;
+      if (settled || spoken <= this._partialSpeechWindows) return false;
+      this._previewText = "";
+      return true;
+    };
     const start = () => {
       if (
         !(this.isRecording || (released && this._acceptTailPreview)) ||
@@ -6772,6 +6786,7 @@ class AudioManager {
       )
         return;
       if (this.voiceAgentRequested || this.translationRequested) return;
+      if (dropStalePartial()) return;
       const remaining = quietMs - (performance.now() - (this._lastSpeechAt ?? changedAt));
       if (!released && remaining > 0) {
         this._previewTimer = setTimeout(tryStart, Math.ceil(remaining));
@@ -6797,10 +6812,8 @@ class AudioManager {
         agentName,
         model: cleanup.model,
         requestId,
-        started: performance.now(),
         scriptHandled: false,
       };
-      this._cleanupAttempts = attempts + 1;
       this._cleanupPreview = preview;
       // Peek at the captured app without consuming it. Normal cleanup still owns it.
       const release = trackRequest(requestId);
@@ -6808,6 +6821,7 @@ class AudioManager {
         const toneStyle = await this.consumeToneStyle({ peek: true });
         if (this._cleanupPreview !== preview || !preview.unchanged() || !this._recordingOwner?.())
           return null;
+        if (dropStalePartial()) return null;
         const config = {
           ...route.config,
           toneStyle,
@@ -6816,6 +6830,8 @@ class AudioManager {
         };
         preview.prompt = ReasoningService.getSystemPrompt(agentName, config);
         config.previewPrompt = preview.prompt;
+        preview.started = performance.now();
+        this._cleanupAttempts = attempts + 1;
         return this.processWithReasoningModel(text, cleanup.model, agentName, config, {
           onScriptHandled: () => {
             preview.scriptHandled = true;
@@ -7143,13 +7159,6 @@ class AudioManager {
       return true;
     };
 
-    if (providerName === "xai" && !delivery.batchFallback && !wasCancelled()) {
-      this._acceptTailPreview = true;
-      // After two attempts keep the last slot for a changed partial during
-      // the flush. Identical updates must not spend it on the stale prefix.
-      if ((this._cleanupAttempts ?? 0) < MAX_CLEANUP_PREVIEWS - 1)
-        this._scheduleCleanupPreview(true);
-    }
     const stoppedCapture = this._earlyStreamingCaptureStop;
 
     // Enter processing synchronously, before any mic/provider await. This is
@@ -7181,6 +7190,10 @@ class AudioManager {
     // Sarvam's session.end can take up to 15 seconds. Closing its socket settles
     // the pending final immediately, including when the user cancels processing.
     const finalizeAcknowledgedStream = async () => {
+      if (providerName === "xai" && !delivery.batchFallback && !wasCancelled()) {
+        this._acceptTailPreview = true;
+        this._scheduleCleanupPreview(true);
+      }
       if (providerName === "sarvam" || providerName === "gemini")
         this._cancelPendingStreamingFinal = () => {
           this._cancelPendingStreamingFinal = null;
