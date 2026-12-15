@@ -1510,6 +1510,9 @@ class ClipboardManager {
 
   async pasteWithFastPaste(fastPastePath, originalClipboard, options = {}) {
     return new Promise((resolve, reject) => {
+      // Keep the cancellation and focus-check window for captured edits.
+      // Ordinary dictation already waits in the native helper.
+      const delay = options.validateTarget || options.isCancelled ? PASTE_DELAYS.win32_fast : 0;
       setTimeout(async () => {
         try {
           if (options.validateTarget) await this._validatePasteTarget(options);
@@ -1597,7 +1600,7 @@ class ClipboardManager {
           if (options.isCancelled?.()) return reject(pasteCancelledError());
           this.pasteWithPowerShell(originalClipboard, options).then(resolve).catch(reject);
         }, 2000);
-      }, PASTE_DELAYS.win32_fast);
+      }, delay);
     });
   }
 
