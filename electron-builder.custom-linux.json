@@ -1,10 +1,11 @@
 {
   "extends": "./electron-builder.json",
   "linux": {
-    "artifactName": "OpenWhispr-${version}-custom-r16-linux-${arch}.${ext}",
+    "artifactName": "OpenWhispr-${version}-custom-r17-linux-${arch}.${ext}",
     "target": [{ "target": "deb", "arch": ["x64"] }]
   },
   "extraMetadata": {
-    "openwhisprCommunityBuild": "upstream-provider-picker-escape-dictionary-xai-stream-r16"
+    "openwhisprRealtimeApproval": true,
+    "openwhisprCommunityBuild": "upstream-provider-picker-escape-dictionary-xai-stream-r17"
   }
 }

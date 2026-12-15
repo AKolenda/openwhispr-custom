@@ -986,6 +986,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
   xaiStreamingFinalize: () => ipcRenderer.invoke("xai-streaming-finalize"),
   xaiStreamingStop: () => ipcRenderer.invoke("xai-streaming-stop"),
   xaiStreamingStatus: () => ipcRenderer.invoke("xai-streaming-status"),
+  approveCleanup: (id, text, prompt) => ipcRenderer.invoke("approve-cleanup", id, text, prompt),
+  cancelCleanupApproval: (id) => ipcRenderer.send("cancel-cleanup-approval", id),
   onXaiPartialTranscript: registerListener(
     "xai-partial-transcript",
     (callback) => (_event, text) => callback(text)
