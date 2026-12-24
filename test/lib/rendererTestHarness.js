@@ -1,5 +1,6 @@
 // Shared setup for tests that load renderer modules through Vite SSR:
 // Map-backed browser globals plus a dev server with per-test module mocks.
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -241,6 +242,97 @@ function installHostDom(t) {
   return container;
 }
 
+// Transforming the app's modules is most of what a renderer test costs, and every
+// server would redo it. Results are reused within the process and, when
+// RENDERER_TRANSFORM_CACHE_DIR names a directory, between test files. That directory
+// must be new for each run: a key covers the module's own source, not what its
+// imports resolve to.
+const transformedModules = new Map();
+const appSources = new Map();
+
+function readSource(file) {
+  const { mtimeMs, size } = fs.statSync(file);
+  const known = appSources.get(file);
+  if (known?.mtimeMs === mtimeMs && known.size === size) return known;
+  const text = fs.readFileSync(file, "utf8");
+  const digest = crypto.createHash("sha256").update(text).digest("hex");
+  const source = { mtimeMs, size, text, digest };
+  appSources.set(file, source);
+  return source;
+}
+
+function readTransform(key) {
+  const known = transformedModules.get(key);
+  if (known || !process.env.RENDERER_TRANSFORM_CACHE_DIR) return known;
+  try {
+    const file = path.join(process.env.RENDERER_TRANSFORM_CACHE_DIR, key);
+    const stored = JSON.parse(fs.readFileSync(file, "utf8"));
+    transformedModules.set(key, stored);
+    return stored;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeTransform(key, { code, deps, dynamicDeps, ssr }) {
+  // The source map is already inlined in the code.
+  const stored = { code, map: null, deps, dynamicDeps, ssr };
+  transformedModules.set(key, stored);
+  if (!process.env.RENDERER_TRANSFORM_CACHE_DIR) return;
+  const file = path.join(process.env.RENDERER_TRANSFORM_CACHE_DIR, key);
+  const partial = `${file}.${process.pid}`;
+  fs.writeFileSync(partial, JSON.stringify(stored));
+  fs.renameSync(partial, file);
+}
+
+function reuseTransforms(vite, { mockModules, noExternal, resolveAlias }) {
+  const environment = vite.environments.ssr;
+  const fetchModule = environment.fetchModule.bind(environment);
+  const serverKey = JSON.stringify(
+    [vite.config.env, process.env.NODE_ENV, resolveAlias, noExternal],
+    (_key, value) => (value instanceof RegExp ? String(value) : value)
+  );
+  const suffixes = Object.keys(mockModules).sort();
+
+  const transformKey = (id) => {
+    let source;
+    try {
+      source = id.startsWith("\0mock:")
+        ? { text: mockModules[id.slice("\0mock:".length)] }
+        : readSource(id);
+    } catch {
+      return null; // a virtual module or one with a query
+    }
+    // A mock changes the importing module's code too, as its import resolves elsewhere.
+    const mocked = suffixes.filter((suffix) => {
+      const name = suffix.slice(suffix.lastIndexOf("/") + 1);
+      return source.text.includes(name) || name.startsWith("jsx-");
+    });
+    const key = JSON.stringify([serverKey, id, mocked, source.digest ?? source.text]);
+    return crypto.createHash("sha256").update(key).digest("hex");
+  };
+
+  environment.fetchModule = async (url, importer, options) => {
+    const isAppModule = url.startsWith("/") || url.startsWith("file://");
+    if (!isAppModule) return fetchModule(url, importer, options);
+    const plainUrl = url.startsWith("/@id/")
+      ? url.slice("/@id/".length).replace("__x00__", "\0")
+      : url;
+    const module = await environment.moduleGraph.ensureEntryFromUrl(plainUrl);
+    const key = module.transformResult ? null : transformKey(module.id);
+    const known = key && readTransform(key);
+    if (known) {
+      module.transformResult = { ...known };
+      const fetched = await fetchModule(url, importer, { ...options, cached: false });
+      // As after a real transform: a module the graph invalidated is evaluated again.
+      return { ...fetched, invalidate: true };
+    }
+    const fetched = await fetchModule(url, importer, options);
+    if (key && module.transformResult) writeTransform(key, module.transformResult);
+    return fetched;
+  };
+}
+
 // mockModules maps an import-path suffix (e.g. "/utils/logger") to the ESM
 // source served in its place.
 async function createRendererServer(
@@ -279,8 +371,9 @@ async function createRendererServer(
         },
       },
     ],
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, watch: null },
   });
+  reuseTransforms(vite, { mockModules, noExternal, resolveAlias });
   addTeardown(t, async () => {
     try {
       await vite.close();
