@@ -27,6 +27,10 @@ jobs:
     if: needs.changes.outputs.registry == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # The last three checks ask whether this catalog can be the next publication. Only
+      # OpenWhispr/openwhispr publishes; a fork's catalog is older than the live one, which fails them.
+      PUBLISHES: ${{ github.repository == 'OpenWhispr/openwhispr' }}
     defaults:
       run:
         working-directory: model-registry
@@ -37,9 +41,8 @@ jobs:
           # The registry's source commit is the last one that changed its folder.
           fetch-depth: 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.PUBLISHES == 'true'
         with:
-          # The publication apps and check-previous.cjs read; a fork has no such branch.
-          repository: OpenWhispr/openwhispr
           ref: model-registry-published
           path: publication
           persist-credentials: false
@@ -56,13 +59,19 @@ jobs:
       - run: npm run validate
       - name: Every released app reader accepts the catalog
         run: node scripts/check-compat.cjs
+      - name: Note the publication checks a fork skips
+        if: env.PUBLISHES != 'true'
+        run: echo "::notice::Checked the catalog itself. The checks against the live publication run only in OpenWhispr/openwhispr, which publishes it."
       - name: Compatible with the live publication; request-setting changes are labelled
+        if: env.PUBLISHES == 'true'
         run: node scripts/check-previous.cjs
       - name: New and changed downloads match their real files
+        if: env.PUBLISHES == 'true'
         run: node scripts/check-artifacts.cjs
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - name: Publishing dry run (signs with a throwaway key, pushes nothing)
+        if: env.PUBLISHES == 'true'
         run: node scripts/publish.cjs
         env:
           REGISTRY_DRY_RUN: "1"
