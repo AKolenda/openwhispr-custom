@@ -1,6 +1,12 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { classifyPaths, diffBase } = require("./ci-scope.cjs");
+const { classifyPaths: classifyAll, diffBase } = require("./ci-scope.cjs");
+
+/** The scopes that pick applications; what picks platforms and native tests has its own tests. */
+function classifyPaths(paths) {
+  const { platforms: _platforms, mobile_native: _mobileNative, ...scope } = classifyAll(paths);
+  return scope;
+}
 
 test("desktop source and dependency changes only select desktop", () => {
   assert.deepEqual(classifyPaths(["src/main.ts", "package-lock.json", ".nvmrc"]), {
@@ -106,6 +112,57 @@ test("registry workflows select only the registry", () => {
       build: false,
       registry: true,
     });
+  }
+});
+
+test("Windows and macOS packages are selected by what can break them", () => {
+  for (const path of [
+    "package-lock.json",
+    "electron-builder.json",
+    "electron-builder.unsigned-win.json",
+    "resources/macos-fast-paste.swift",
+    "resources/windows-mic-listener.c",
+    "scripts/afterSign.js",
+    "patches/ehbp+0.2.5.patch",
+    "native/meeting-aec-helper/CMakeLists.txt",
+    "model-registry/registry/whisper.json",
+    "src/helpers/parakeetWsServer.js",
+    "test/helpers/macosPasteLayout.test.js",
+    ".github/workflows/build-and-notarize.yml",
+    ".github/workflows/ci-changes.yml",
+  ]) {
+    assert.equal(classifyAll([path]).platforms, true, path);
+  }
+  for (const path of [
+    "src/components/App.tsx",
+    "src/helpers/audioManager.js",
+    "resources/linux-fast-paste.c",
+    "electron-builder.custom-linux.json",
+    "electron-builder.routing-win.json",
+    "scripts/build-custom-windows.ps1",
+    ".github/workflows/build-custom-windows.yml",
+    "openwhispr-mobile/package-lock.json",
+  ]) {
+    assert.equal(classifyAll([path]).platforms, false, path);
+  }
+});
+
+test("mobile Swift tests are selected by native sources, not by JavaScript or dependencies", () => {
+  for (const path of [
+    "openwhispr-mobile/plugins/keyboard-extension/ios/KeyboardViewController.swift",
+    "openwhispr-mobile/modules/live-activity/tests/run-resolver-tests.sh",
+    "openwhispr-mobile/scripts/test-keyboard-typing.sh",
+    ".github/workflows/mobile-ci.yml",
+    ".github/scripts/ci-scope.cjs",
+  ]) {
+    assert.equal(classifyAll([path]).mobile_native, true, path);
+  }
+  for (const path of [
+    "openwhispr-mobile/package-lock.json",
+    "openwhispr-mobile/app/index.tsx",
+    "src/main.ts",
+  ]) {
+    assert.equal(classifyAll([path]).mobile_native, false, path);
   }
 });
 

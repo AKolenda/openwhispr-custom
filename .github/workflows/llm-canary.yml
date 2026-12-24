@@ -18,15 +18,25 @@ permissions:
 jobs:
   canary:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      HAS_KEYS: ${{ (secrets.LLM_CANARY_OPENAI_KEY || secrets.LLM_CANARY_GROQ_KEY || secrets.LLM_CANARY_TINFOIL_KEY || secrets.LLM_CANARY_GEMINI_KEY || secrets.LLM_CANARY_OPENROUTER_KEY || secrets.LLM_CANARY_MISTRAL_KEY || secrets.LLM_CANARY_DEEPSEEK_KEY || secrets.LLM_CANARY_CEREBRAS_KEY) && 'true' || 'false' }}
     steps:
+      - name: Note missing provider keys
+        if: env.HAS_KEYS != 'true'
+        run: echo "::notice::Skipped, this repository has no LLM_CANARY_*_KEY secret, so there is no provider to check."
       - uses: actions/checkout@v7
+        if: env.HAS_KEYS == 'true'
       - uses: actions/setup-node@v7
+        if: env.HAS_KEYS == 'true'
         with:
           node-version: 24
           cache: npm
       - run: npm ci
+        if: env.HAS_KEYS == 'true'
       - name: Run canary
         id: canary
+        if: env.HAS_KEYS == 'true'
         env:
           LLM_CANARY_OPENAI_KEY: ${{ secrets.LLM_CANARY_OPENAI_KEY }}
           LLM_CANARY_GROQ_KEY: ${{ secrets.LLM_CANARY_GROQ_KEY }}
@@ -48,6 +58,7 @@ jobs:
           body="$(cat canary-report.md)
 
           _Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}_"
+          gh label create llm-canary --force
           existing=$(gh issue list --label llm-canary --state open --json number --jq '.[0].number // empty')
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"

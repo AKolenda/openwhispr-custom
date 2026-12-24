@@ -9,8 +9,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A newer push to a pull request or branch replaces the run of the one before it.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref) || github.run_id }}
+  cancel-in-progress: true
 
 env:
   CI: "true"
@@ -80,7 +81,17 @@ jobs:
         run: npm run typecheck
       - name: Check Expo dependencies and configuration
         if: matrix.check == 'static'
-        run: npm run doctor
+        run: |
+          node_modules/.bin/expo-doctor
+          # Package versions, against the list the installed SDK ships with.
+          EXPO_OFFLINE=1 node_modules/.bin/expo install --check
+        env:
+          # That check asks Expo which versions are newest today, so each Expo release would fail
+          # every pull request. The next step reports newer versions; Dependabot updates them.
+          EXPO_DOCTOR_SKIP_DEPENDENCY_VERSION_CHECK: "1"
+      - name: Report newer Expo package versions
+        if: matrix.check == 'static'
+        run: node_modules/.bin/expo install --check || echo "::warning::Expo has newer versions for this SDK; run 'npx expo install --fix' in openwhispr-mobile."
       - name: Validate development and production app configuration
         if: matrix.check == 'static'
         run: |
@@ -101,10 +112,10 @@ jobs:
   native-transport:
     name: Mobile native Swift tests
     needs: changes
-    if: needs.changes.outputs.mobile == 'true'
+    if: needs.changes.outputs.mobile_native == 'true'
     # Compiles native Swift sources and their tests, which need Xcode's toolchain (the keyboard's UIKit tests build for Mac Catalyst).
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -145,7 +156,8 @@ jobs:
   mobile-status:
     name: Mobile CI
     needs: [changes, lockfile, checks, native-transport]
-    if: always()
+    # Not always(): a run that a newer one replaced has nothing to report.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -154,6 +166,7 @@ jobs:
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           MOBILE: ${{ needs.changes.outputs.mobile }}
+          MOBILE_NATIVE: ${{ needs.changes.outputs.mobile_native }}
           LOCKFILE_RESULT: ${{ needs.lockfile.result }}
           CHECKS_RESULT: ${{ needs.checks.result }}
           NATIVE_TRANSPORT_RESULT: ${{ needs.native-transport.result }}
@@ -162,5 +175,7 @@ jobs:
           if [ "$MOBILE" = true ]; then
             test "$LOCKFILE_RESULT" = success
             test "$CHECKS_RESULT" = success
+          fi
+          if [ "$MOBILE_NATIVE" = true ]; then
             test "$NATIVE_TRANSPORT_RESULT" = success
           fi

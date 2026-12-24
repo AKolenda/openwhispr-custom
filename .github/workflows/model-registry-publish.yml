@@ -33,8 +33,10 @@ jobs:
   # signing key nor a token that can write. The publish job still installs and runs the
   # lockfile-pinned zod and the registry's own code with both keys. Nothing is cached: a
   # cache can be written by any workflow on main.
+  # Apps read the publication from OpenWhispr/openwhispr only: a fork has neither its branch nor
+  # its keys, and model-registry.yml checks a fork's catalog.
   check:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.repository == 'OpenWhispr/openwhispr'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -60,7 +62,7 @@ jobs:
 
   publish:
     needs: check
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.repository == 'OpenWhispr/openwhispr'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: registry-publish

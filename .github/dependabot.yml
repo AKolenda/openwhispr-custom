@@ -4,15 +4,50 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # Packages that only install or build together, then every other compatible update at once.
+    # What is left, a major version of a single package, gets its own pull request.
+    groups:
+      better-auth:
+        patterns: ["better-auth", "@better-auth/*"]
+      ai-sdk:
+        patterns: ["ai", "@ai-sdk/*"]
+      electron:
+        patterns: ["electron", "electron-builder", "electron-updater", "@electron/*"]
+      minor-and-patch:
+        update-types: ["minor", "patch"]
   - package-ecosystem: "npm"
     directory: "/openwhispr-mobile"
     schedule:
       interval: "weekly"
+    groups:
+      better-auth:
+        patterns: ["better-auth", "@better-auth/*"]
+      # Expo pins one version of each of these per SDK, and Mobile CI checks them together.
+      expo:
+        patterns:
+          [
+            "expo",
+            "expo-*",
+            "@expo/*",
+            "jest-expo",
+            "react",
+            "react-native",
+            "react-native-*",
+            "@react-native/*",
+          ]
+      minor-and-patch:
+        update-types: ["minor", "patch"]
   - package-ecosystem: "npm"
     directory: "/model-registry"
     schedule:
       interval: "weekly"
+    groups:
+      model-registry:
+        patterns: ["*"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      actions:
+        patterns: ["*"]

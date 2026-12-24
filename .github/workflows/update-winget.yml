@@ -23,8 +23,14 @@ jobs:
   update-winget:
     # winget-releaser handles stable releases only, so skip prereleases here
     # rather than letting the version guard below fail the run.
-    if: github.event_name != 'release' || !github.event.release.prerelease
+    # App releases are tagged v1.2.3; helper binaries and custom builds are released here too.
+    # Only the upstream repository owns the OpenWhispr.OpenWhispr package.
+    if: >-
+      github.repository == 'OpenWhispr/openwhispr' &&
+      (github.event_name != 'release' ||
+      (!github.event.release.prerelease && startsWith(github.event.release.tag_name, 'v')))
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Get release version
         id: release
