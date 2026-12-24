@@ -11,7 +11,10 @@ permissions:
 
 jobs:
   update-nix:
+    # App releases are tagged v1.2.3; helper binaries and custom builds are released here too.
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 

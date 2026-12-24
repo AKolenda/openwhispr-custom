@@ -38,6 +38,8 @@ jobs:
           fetch-depth: 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The publication apps and check-previous.cjs read; a fork has no such branch.
+          repository: OpenWhispr/openwhispr
           ref: model-registry-published
           path: publication
           persist-credentials: false
@@ -69,7 +71,8 @@ jobs:
   status:
     name: Model registry CI
     needs: [changes, validate]
-    if: always()
+    # Not always(): a run that a newer one replaced has nothing to report.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

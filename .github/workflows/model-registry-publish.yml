@@ -58,9 +58,19 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
+  not-published:
+    needs: check
+    if: github.repository != 'OpenWhispr/openwhispr'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: echo "::notice::Checked but not published. Apps read the catalog from OpenWhispr/openwhispr, which alone can sign it."
+
   publish:
     needs: check
-    if: github.ref == 'refs/heads/main'
+    # Apps read the publication from this repository only; a fork has neither its branch nor its keys.
+    if: github.ref == 'refs/heads/main' && github.repository == 'OpenWhispr/openwhispr'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: registry-publish

@@ -17,15 +17,25 @@ permissions:
 jobs:
   canary:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HAS_KEYS: ${{ (secrets.STT_CANARY_OPENAI_KEY || secrets.STT_CANARY_DEEPGRAM_KEY || secrets.STT_CANARY_ASSEMBLYAI_KEY || secrets.STT_CANARY_TINFOIL_KEY || secrets.STT_CANARY_GEMINI_KEY || secrets.STT_CANARY_ELEVENLABS_KEY) && 'true' || 'false' }}
     steps:
+      - name: Note missing provider keys
+        if: env.HAS_KEYS != 'true'
+        run: echo "::notice::Skipped, this repository has no STT_CANARY_*_KEY secret, so there is no provider to check."
       - uses: actions/checkout@v7
+        if: env.HAS_KEYS == 'true'
       - uses: actions/setup-node@v7
+        if: env.HAS_KEYS == 'true'
         with:
           node-version: 24
           cache: npm
       - run: npm ci
+        if: env.HAS_KEYS == 'true'
       - name: Run canary
         id: canary
+        if: env.HAS_KEYS == 'true'
         env:
           STT_CANARY_OPENAI_KEY: ${{ secrets.STT_CANARY_OPENAI_KEY }}
           STT_CANARY_DEEPGRAM_KEY: ${{ secrets.STT_CANARY_DEEPGRAM_KEY }}
@@ -45,6 +55,7 @@ jobs:
           body="$(cat canary-report.md)
 
           _Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}_"
+          gh label create stt-canary --force
           existing=$(gh issue list --label stt-canary --state open --json number --jq '.[0].number // empty')
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"
