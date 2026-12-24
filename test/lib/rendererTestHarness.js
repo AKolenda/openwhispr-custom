@@ -42,6 +42,8 @@ function installBrowserGlobals(
   const browserWindow = windowInstance ?? {
     innerWidth: 1200,
     localStorage: storage,
+    // Work a store left running reads this to tell which window it is in.
+    location: new URL("http://localhost/"),
     addEventListener() {},
     removeEventListener() {},
     setInterval() {
