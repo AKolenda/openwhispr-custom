@@ -2257,6 +2257,9 @@ declare global {
         spaceId?: number | null,
         spaceIds?: number[] | null
       ) => Promise<NoteItem[]>;
+      getNoteLinkIndex: () => Promise<
+        Pick<NoteItem, "id" | "title" | "content" | "enhanced_content" | "updated_at">[]
+      >;
       getSpaceNotes: (spaceId: number, limit?: number) => Promise<NoteItem[]>;
       updateNote: (
         id: number,

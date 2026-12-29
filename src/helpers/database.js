@@ -6210,6 +6210,24 @@ class DatabaseManager {
     }
   }
 
+  // Backlinks scan both note bodies, but never the meeting transcript.
+  getNoteLinkIndex() {
+    try {
+      if (!this.db) throw new Error("Database not initialized");
+      const accountScope = this._accountScopeCondition("notes");
+      return this.db
+        .prepare(
+          `SELECT id, title, content, enhanced_content, updated_at FROM notes
+           WHERE deleted_at IS NULL AND ${accountScope.sql}
+           ORDER BY updated_at DESC LIMIT 2000`
+        )
+        .all(...accountScope.params);
+    } catch (error) {
+      debugLogger.error("Error getting note link index", { error: error.message }, "notes");
+      throw error;
+    }
+  }
+
   // Unlike getNotes(null, limit, null, spaceId) — which is root-only — this
   // lists every note in the space, foldered or not (space overview list).
   getNotesForSpace(spaceId, limit = 50) {

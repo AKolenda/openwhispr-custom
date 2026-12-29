@@ -3840,6 +3840,8 @@ class IPCHandlers {
       return this.databaseManager.getNotes(noteType, limit, folderId, spaceId, spaceIds);
     });
 
+    ipcMain.handle("db-get-note-link-index", () => this.databaseManager.getNoteLinkIndex());
+
     ipcMain.handle("db-get-space-notes", async (event, spaceId, limit) => {
       return this.databaseManager.getNotesForSpace(spaceId, limit);
     });
