@@ -355,31 +355,39 @@ describe('HomeScreen Dictation tab', () => {
   });
 
   it('groups history by day with where each came from', () => {
-    const now = Date.now();
-    mockTranscriptStoreState.transcripts = [
-      {
-        id: 'a',
-        text: 'From the keyboard',
-        createdAt: now - 2 * 60_000,
-        updatedAt: now,
-        provider: 'cloud',
-        requestContext: 'keyboard',
-      },
-      {
-        id: 'b',
-        text: 'From a file',
-        createdAt: now - 26 * 3_600_000,
-        updatedAt: now,
-        provider: 'cloud',
-        requestContext: 'file',
-        duration: 180,
-      },
-    ];
-    render(<HomeScreen />);
-    expect(screen.getByText('Today')).toBeTruthy();
-    expect(screen.getByText('2 min ago')).toBeTruthy();
-    expect(screen.getByText(/· Upload · 3 min$/)).toBeTruthy();
-    expect(screen.queryByText('Your dictations will show up here.')).toBeNull();
+    jest.useFakeTimers({
+      now: new Date(2026, 0, 15, 12),
+      doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'],
+    });
+    try {
+      const now = Date.now();
+      mockTranscriptStoreState.transcripts = [
+        {
+          id: 'a',
+          text: 'From the keyboard',
+          createdAt: now - 2 * 60_000,
+          updatedAt: now,
+          provider: 'cloud',
+          requestContext: 'keyboard',
+        },
+        {
+          id: 'b',
+          text: 'From a file',
+          createdAt: now - 26 * 3_600_000,
+          updatedAt: now,
+          provider: 'cloud',
+          requestContext: 'file',
+          duration: 180,
+        },
+      ];
+      render(<HomeScreen />);
+      expect(screen.getByText('Today')).toBeTruthy();
+      expect(screen.getByText('2 min ago')).toBeTruthy();
+      expect(screen.getByText(/· Upload · 3 min$/)).toBeTruthy();
+      expect(screen.queryByText('Your dictations will show up here.')).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
 
