@@ -11026,20 +11026,23 @@ class DatabaseManager {
       const list = this._conversationNoteScope(spaceIds);
       return this.db
         .prepare(
-          `SELECT c.id, c.title, c.created_at, c.updated_at, c.archived_at, c.cloud_id,
-            c.parent_conversation_id,
-            c.note_id, n.title AS note_title, n.deleted_at AS note_deleted_at,
-            n.space_id AS note_space_id,
-            COUNT(m.id) AS message_count,
+          `WITH page AS (
+            SELECT c.id, c.title, c.created_at, c.updated_at, c.archived_at, c.cloud_id,
+              c.parent_conversation_id,
+              c.note_id, n.title AS note_title, n.deleted_at AS note_deleted_at,
+              n.space_id AS note_space_id
+            FROM agent_conversations c
+            LEFT JOIN notes n ON n.id = c.note_id AND ${noteScope.sql}
+            ${archiveFilter} AND ${list.sql}
+            ORDER BY datetime(c.updated_at) DESC, c.id ASC
+            LIMIT ? OFFSET ?
+          )
+          SELECT c.*,
+            (SELECT COUNT(*) FROM agent_messages WHERE conversation_id = c.id) AS message_count,
             (SELECT content FROM agent_messages WHERE conversation_id = c.id ORDER BY id DESC LIMIT 1) AS last_message,
             (SELECT role FROM agent_messages WHERE conversation_id = c.id ORDER BY id DESC LIMIT 1) AS last_message_role
-          FROM agent_conversations c
-          LEFT JOIN agent_messages m ON m.conversation_id = c.id
-          LEFT JOIN notes n ON n.id = c.note_id AND ${noteScope.sql}
-          ${archiveFilter} AND ${list.sql}
-          GROUP BY c.id
-          ORDER BY datetime(c.updated_at) DESC
-          LIMIT ? OFFSET ?`
+          FROM page c
+          ORDER BY datetime(c.updated_at) DESC, c.id ASC`
         )
         .all(...noteScope.params, ...scope.params, ...list.params, limit, offset);
     } catch (error) {
