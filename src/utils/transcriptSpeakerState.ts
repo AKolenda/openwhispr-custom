@@ -172,6 +172,23 @@ const mergeSpeakerFields = (
   return normalizeTranscriptSegment(merged);
 };
 
+const indexByRawText = (segments: TranscriptSegment[], start: number) => {
+  const bySource = new Map<TranscriptSegment["source"], Map<string, number[]>>();
+  // Build backwards so pop() takes repeated lines in their original order.
+  for (let index = segments.length - 1; index >= start; index--) {
+    const { source, text } = segments[index];
+    let byText = bySource.get(source);
+    if (!byText) {
+      byText = new Map();
+      bySource.set(source, byText);
+    }
+    const bucket = byText.get(text);
+    if (bucket) bucket.push(index);
+    else byText.set(text, [index]);
+  }
+  return bySource;
+};
+
 export const mergeTranscriptSegments = (
   existingSegments: TranscriptSegment[],
   incomingSegments: TranscriptSegment[],
@@ -196,6 +213,28 @@ export const mergeTranscriptSegments = (
   const enrichedByIndex = new Map<number, TranscriptSegment>();
   const unmatchedIncoming: TranscriptSegment[] = [];
 
+  // Diarization can replace IDs and timestamps but usually keeps capture order.
+  // Only index the remaining rows if the first unused row doesn't match.
+  let nextUnused = 0;
+  let existingByRawText: ReturnType<typeof indexByRawText> | undefined;
+  const matchByRawText = (segment: TranscriptSegment) => {
+    if (!existingByRawText) {
+      while (usedIndexes.has(nextUnused)) nextUnused++;
+      const candidate = existingSegments[nextUnused];
+      if (!candidate) return undefined;
+      if (candidate.source === segment.source && candidate.text === segment.text) {
+        return nextUnused++;
+      }
+      existingByRawText = indexByRawText(existingSegments, nextUnused);
+    }
+
+    const candidates = existingByRawText.get(segment.source)?.get(segment.text);
+    if (!candidates) return undefined;
+    let index = candidates.pop();
+    while (index !== undefined && usedIndexes.has(index)) index = candidates.pop();
+    return index;
+  };
+
   incomingSegments.forEach((segment) => {
     const findUnused = (candidates?: number[]) =>
       candidates?.find((candidateIndex) => !usedIndexes.has(candidateIndex));
@@ -208,13 +247,7 @@ export const mergeTranscriptSegments = (
     }
 
     if (matchIndex === undefined) {
-      const fallbackIndex = existingSegments.findIndex(
-        (candidate, existingIndex) =>
-          !usedIndexes.has(existingIndex) &&
-          candidate.source === segment.source &&
-          candidate.text === segment.text
-      );
-      if (fallbackIndex >= 0) matchIndex = fallbackIndex;
+      matchIndex = matchByRawText(segment);
     }
 
     if (matchIndex !== undefined) {
