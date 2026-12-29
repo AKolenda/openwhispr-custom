@@ -4808,9 +4808,9 @@ class IPCHandlers {
       "db-semantic-search-conversations",
       async (event, query, limit = 20, spaceIds = null) => {
         const scopeSpaceIds = spaceIdsArgument(spaceIds);
-        const allowedIds = this.databaseManager.getConversationIdsInScope(scopeSpaceIds);
-        if (allowedIds.length === 0) return [];
         if (this.vectorIndex?.isReady?.()) {
+          const allowedIds = this.databaseManager.getConversationIdsInScope(scopeSpaceIds);
+          if (allowedIds.length === 0) return [];
           try {
             const vectorResults = await this.vectorIndex.searchConversations(
               query,
