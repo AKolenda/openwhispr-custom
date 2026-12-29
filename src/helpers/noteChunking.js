@@ -30,16 +30,23 @@ function isCjkCodePoint(codePoint) {
   return false;
 }
 
+// Keep partial tokens in Latin-character units so words can be added before rounding.
+function countTokenUnits(text) {
+  let units = 0;
+  for (const character of text) {
+    units += isCjkCodePoint(character.codePointAt(0)) ? LATIN_CHARS_PER_TOKEN : 1;
+  }
+  return units;
+}
+
+function tokensFromUnits(units) {
+  return Math.ceil(units / LATIN_CHARS_PER_TOKEN);
+}
+
 /** Deliberately high estimate of how many tokens a string will occupy. */
 export function estimateNoteTokens(text) {
   if (typeof text !== "string" || text.length === 0) return 0;
-  let cjkCount = 0;
-  let otherCount = 0;
-  for (const character of text) {
-    if (isCjkCodePoint(character.codePointAt(0))) cjkCount += 1;
-    else otherCount += 1;
-  }
-  return cjkCount + Math.ceil(otherCount / LATIN_CHARS_PER_TOKEN);
+  return tokensFromUnits(countTokenUnits(text));
 }
 
 /** Cuts a run with no whitespace into slices that each fit the budget. */
@@ -82,20 +89,25 @@ function splitLongLine(line, budgetTokens, preserveSpeakerLabels) {
   }
   const pieces = [];
   let current = "";
+  let currentUnits = 0;
   for (const word of line.split(/\s+/)) {
     if (!word) continue;
-    const candidate = current ? `${current} ${word}` : word;
-    if (estimateNoteTokens(candidate) <= budgetTokens) {
-      current = candidate;
+    const wordUnits = countTokenUnits(word);
+    const candidateUnits = currentUnits + (current ? 1 : 0) + wordUnits;
+    if (tokensFromUnits(candidateUnits) <= budgetTokens) {
+      current = current ? `${current} ${word}` : word;
+      currentUnits = candidateUnits;
       continue;
     }
     if (current) pieces.push(current);
-    if (estimateNoteTokens(word) <= budgetTokens) {
+    if (tokensFromUnits(wordUnits) <= budgetTokens) {
       current = word;
+      currentUnits = wordUnits;
       continue;
     }
     pieces.push(...sliceByTokens(word, budgetTokens));
     current = "";
+    currentUnits = 0;
   }
   if (current) pieces.push(current);
   return pieces;
