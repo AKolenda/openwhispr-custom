@@ -3779,8 +3779,17 @@ class DatabaseManager {
       }
       const statusFilter = includeDiscarded ? "" : " AND status != 'discarded'";
       const scope = this._ownedRowScope("transcriptions");
+      // Keep transcript text out of the sort. CROSS JOIN drives the primary-key
+      // lookups from the ordered page, including rows with equal timestamps.
       const stmt = this.db.prepare(
-        `SELECT * FROM transcriptions WHERE deleted_at IS NULL${statusFilter} AND ${scope.sql} ORDER BY timestamp DESC LIMIT ?`
+        `SELECT t.*
+         FROM (
+           SELECT id, timestamp FROM transcriptions
+           WHERE deleted_at IS NULL${statusFilter} AND ${scope.sql}
+           ORDER BY timestamp DESC LIMIT ?
+         ) AS page
+         CROSS JOIN transcriptions AS t ON t.id = page.id
+         ORDER BY page.timestamp DESC`
       );
       const transcriptions = stmt.all(...scope.params, limit);
       return transcriptions;
