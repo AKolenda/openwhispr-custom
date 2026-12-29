@@ -1,7 +1,6 @@
 /**
- * a small cache of the user's notes for [[note links]]:
- * resolving a title to a note, the [[ picker, and backlinks. Reads through the
- * renderer's existing note IPC (signed-out and signed-in scopes alike).
+ * A cache of the user's notes for resolving [[note links]], the [[ picker,
+ * and backlinks.
  */
 import { unescapeMd } from "./markdownSyntax";
 
@@ -18,7 +17,6 @@ let loadedAt = 0;
 let inflight: Promise<IndexedNote[]> | null = null;
 const listeners = new Set<() => void>();
 
-const api = () => (window as any).electronAPI;
 // Brackets dropped as cleanTitle drops them from saved links.
 const norm = (s: string) => s.replace(/[[\]]/g, " ").trim().replace(/\s+/g, " ").toLowerCase();
 
@@ -33,7 +31,7 @@ export function loadNotes(maxAgeMs = 15000): Promise<IndexedNote[]> {
   if (inflight) return inflight;
   inflight = (async () => {
     try {
-      const rows: any[] = await api().getNotes(null, 2000);
+      const rows = await window.electronAPI.getNoteLinkIndex();
       notes = rows.map((r) => ({
         id: r.id,
         title: (r.title || "").trim(),
@@ -97,5 +95,5 @@ export function backlinksTo(title: string, selfId: number | null): IndexedNote[]
 }
 
 export function openNote(id: number) {
-  void api()?.agentOpenNote?.(id);
+  void window.electronAPI?.agentOpenNote?.(id);
 }

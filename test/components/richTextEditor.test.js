@@ -1268,7 +1268,7 @@ test("typing [[ links a note, saved as [[Title]], and clicking it opens the note
   const opened = [];
   happyWindow.electronAPI = {
     ...happyWindow.electronAPI,
-    getNotes: async () => [
+    getNoteLinkIndex: async () => [
       {
         id: 7,
         title: "[Team] Weekly sync",
@@ -1290,7 +1290,7 @@ test("typing [[ links a note, saved as [[Title]], and clicking it opens the note
 });
 
 test("Enter after a closed [[ in the text is a new line, not a note link", async (t) => {
-  happyWindow.electronAPI = { ...happyWindow.electronAPI, getNotes: async () => [] };
+  happyWindow.electronAPI = { ...happyWindow.electronAPI, getNoteLinkIndex: async () => [] };
   const notes = await mountNotes(t, "matrix [[1, 2], [3, 4]] in numpy");
   await notes.act(
     () => notes.editor().commands.setTextSelection(notes.editor().state.doc.content.size - 1),
@@ -1314,7 +1314,7 @@ test("Mod-, is left to the app's Settings shortcut, not subscript", () => {
 test("[[ and / in a code block stay code: Enter is a new line", async (t) => {
   happyWindow.electronAPI = {
     ...happyWindow.electronAPI,
-    getNotes: async () => [
+    getNoteLinkIndex: async () => [
       { id: 7, title: "Weekly sync", content: "", enhanced_content: "", updated_at: "2026-11-04" },
     ],
   };
@@ -1330,7 +1330,7 @@ test("[[ and / in a code block stay code: Enter is a new line", async (t) => {
 test("a toggle title stays plain text: emoji, [[ and / add no nodes, Enter moves into the body", async (t) => {
   happyWindow.electronAPI = {
     ...happyWindow.electronAPI,
-    getNotes: async () => [
+    getNoteLinkIndex: async () => [
       { id: 7, title: "Weekly sync", content: "", enhanced_content: "", updated_at: "2026-11-04" },
     ],
   };

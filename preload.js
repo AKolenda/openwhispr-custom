@@ -306,6 +306,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   getNote: (id) => ipcRenderer.invoke("db-get-note", id),
   getNotes: (noteType, limit, folderId, spaceId, spaceIds) =>
     ipcRenderer.invoke("db-get-notes", noteType, limit, folderId, spaceId, spaceIds),
+  getNoteLinkIndex: () => ipcRenderer.invoke("db-get-note-link-index"),
   getSpaceNotes: (spaceId, limit) => ipcRenderer.invoke("db-get-space-notes", spaceId, limit),
   updateNote: (id, updates, options) => ipcRenderer.invoke("db-update-note", id, updates, options),
   getNoteUndos: () => ipcRenderer.invoke("db-get-note-undos"),
