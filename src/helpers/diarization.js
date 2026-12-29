@@ -42,6 +42,45 @@ function spokenSeconds(text) {
   return Math.max(MIN_ROW_SECONDS, words * SECONDS_PER_SPOKEN_WORD);
 }
 
+function canSearchClusters(segments) {
+  let previousStart = -Infinity;
+  let previousEnd = -Infinity;
+  for (const segment of segments) {
+    if (
+      !Number.isFinite(segment?.start) ||
+      !Number.isFinite(segment.end) ||
+      segment.start >= segment.end ||
+      segment.start < previousStart ||
+      segment.end <= previousEnd
+    ) {
+      return false;
+    }
+    previousStart = segment.start;
+    previousEnd = segment.end;
+  }
+  return true;
+}
+
+function firstClusterCandidate(segments, start, end, midpoint) {
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+  if (midpoint < start || midpoint > end) return null;
+
+  // Find the first possible overlap, retaining its predecessor for gaps.
+  let low = 0;
+  let high = segments.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (segments[mid].end < start) low = mid + 1;
+    else high = mid;
+  }
+
+  // Even distinct ends can round to the same distance. Keep the first winner.
+  if (low > 1 && midpoint - segments[low - 2].end === midpoint - segments[low - 1].end) {
+    return null;
+  }
+  return Math.max(0, low - 1);
+}
+
 const {
   EMBEDDING_MODEL_FILE: EMBEDDING_ONNX,
   EMBEDDING_MODEL_URL,
@@ -498,6 +537,7 @@ class DiarizationManager {
     // Renumber clusters (speaker_00 → speaker_0), offset past a resumed note's ids.
     const speakerSet = new Set(diarizationSegments.map((d) => d.speaker));
     const speakerMap = buildSpeakerRenumber(speakerSet, speakerIndexBase);
+    const ordered = canSearchClusters(diarizationSegments);
 
     // Mic-mode softening: a single cluster on a mic-only session is the user
     // talking alone (e.g. a call where the remote never spoke audibly), so it
@@ -547,7 +587,11 @@ class DiarizationManager {
         let bestOverlap = 0;
         let bestDistance = Number.POSITIVE_INFINITY;
 
-        for (const dSeg of diarizationSegments) {
+        const first = ordered
+          ? firstClusterCandidate(diarizationSegments, segStart, segEnd, midpoint)
+          : null;
+        for (let i = first ?? 0; i < diarizationSegments.length; i += 1) {
+          const dSeg = diarizationSegments[i];
           const overlap = Math.min(segEnd, dSeg.end) - Math.max(segStart, dSeg.start);
           if (overlap > bestOverlap) {
             bestOverlap = overlap;
@@ -565,6 +609,9 @@ class DiarizationManager {
             bestDistance = distance;
             nearestSpeaker = dSeg.speaker;
           }
+
+          // Include the first following cluster for gaps. Later ones can't be closer.
+          if (first != null && dSeg.start >= segEnd) break;
         }
 
         // Tracked separately so the between-clusters fallback compares every
