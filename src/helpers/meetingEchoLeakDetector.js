@@ -110,8 +110,10 @@ class MeetingEchoLeakDetector {
       return analysis;
     }
 
-    const systemWindow = this._getSystemWindow();
-    if (systemWindow.length < samples.length + this._maxLagSamples()) {
+    const maxLag = this._maxLagSamples();
+    const requiredSamples = samples.length + maxLag;
+    const systemWindow = this._getSystemWindow(requiredSamples);
+    if (systemWindow.length < requiredSamples) {
       analysis.state = "awaiting_reference";
       this.micHistory.push(analysis);
       this._trimHistory(timestampMs);
@@ -124,7 +126,7 @@ class MeetingEchoLeakDetector {
     let bestExplainedRatio = 0;
     let bestSystemRms = 0;
 
-    for (let lag = 0; lag <= this._maxLagSamples(); lag += LAG_STEP_SAMPLES) {
+    for (let lag = 0; lag <= maxLag; lag += LAG_STEP_SAMPLES) {
       const start = systemWindow.length - samples.length - lag;
       if (start < 0) {
         break;
@@ -406,14 +408,23 @@ class MeetingEchoLeakDetector {
     }
   }
 
-  _getSystemWindow() {
-    const totalLength = this.systemHistory.reduce((sum, entry) => sum + entry.samples.length, 0);
-    const merged = new Float32Array(totalLength);
-    let offset = 0;
+  _getSystemWindow(maxSamples = Infinity) {
+    // Lag search only needs the newest samples. Keep older chunks for isSystemSpeaking.
+    let first = this.systemHistory.length;
+    let available = 0;
+    while (first > 0 && available < maxSamples) {
+      first -= 1;
+      available += this.systemHistory[first].samples.length;
+    }
 
-    for (const entry of this.systemHistory) {
-      merged.set(entry.samples, offset);
-      offset += entry.samples.length;
+    const merged = new Float32Array(Math.min(available, maxSamples));
+    const skip = available - merged.length;
+    let offset = 0;
+    for (let i = first; i < this.systemHistory.length; i += 1) {
+      const samples = this.systemHistory[i].samples;
+      const chunk = i === first && skip > 0 ? samples.subarray(skip) : samples;
+      merged.set(chunk, offset);
+      offset += chunk.length;
     }
 
     return merged;
