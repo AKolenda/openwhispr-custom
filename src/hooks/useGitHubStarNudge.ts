@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { githubStarNudge, type GitHubStarNudge } from "../lib/githubStarNudge";
+import {
+  githubStarNudge,
+  STAR_NUDGE_DICTATIONS,
+  type GitHubStarNudge,
+} from "../lib/githubStarNudge";
 import { subscribeToAnalyticsRefresh } from "../services/AnalyticsService";
 import { usePolicyStore } from "../stores/policyStore";
 import { useSettingsStore } from "../stores/settingsStore";
@@ -23,10 +27,13 @@ export function useGitHubStarNudge(isSignedIn: boolean): {
   const pending = !done && unmanaged;
 
   useEffect(() => {
-    if (!pending || !window.electronAPI?.getAnalyticsSummary) return;
+    if (!pending || !window.electronAPI?.getAnalyticsPromptCount) return;
     return subscribeToAnalyticsRefresh(async () => {
-      const summary = await window.electronAPI.getAnalyticsSummary();
-      setDictations(summary.totalDictations);
+      const count = await window.electronAPI.getAnalyticsPromptCount(
+        "dictations",
+        STAR_NUDGE_DICTATIONS
+      );
+      setDictations(count);
     }, false);
   }, [pending]);
 

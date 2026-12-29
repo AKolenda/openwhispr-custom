@@ -22,19 +22,22 @@ export function useToneStylePrompt() {
   const toneStyleEnabled = useSettingsStore((s) => s.toneStyleEnabled);
   const hasCustomCleanupPrompt = useSettingsStore((s) => !!s.customPrompts.cleanup);
   const [bannerDismissed, setBannerDismissed] = useState(() => readFlag(BANNER_DISMISSED_KEY));
-  const [totalWords, setTotalWords] = useState(0);
+  const [enoughWords, setEnoughWords] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const pending = !toneStyleEnabled && !bannerDismissed && !hasCustomCleanupPrompt;
 
   useEffect(() => {
-    if (!pending || !window.electronAPI?.getAnalyticsSummary) return;
+    if (!pending || !window.electronAPI?.getAnalyticsPromptCount) return;
     return subscribeToAnalyticsRefresh(async () => {
-      const summary = await window.electronAPI.getAnalyticsSummary();
-      setTotalWords(summary.totalWords);
+      const words = await window.electronAPI.getAnalyticsPromptCount(
+        "words",
+        TONE_STYLE_PROMPT_MIN_WORDS
+      );
+      setEnoughWords(words >= TONE_STYLE_PROMPT_MIN_WORDS);
     }, false);
   }, [pending]);
 
-  const eligible = pending && totalWords >= TONE_STYLE_PROMPT_MIN_WORDS;
+  const eligible = pending && enoughWords;
 
   useEffect(() => {
     if (!eligible || readFlag(SETUP_PROMPTED_KEY)) return;
