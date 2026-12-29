@@ -178,6 +178,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
   finishActivationCapture: (id, words) => ipcRenderer.invoke("activation-finish", id, words),
   cancelActivationCapture: (id) => ipcRenderer.invoke("activation-cancel", id),
   getAnalyticsSummary: () => ipcRenderer.invoke("analytics-get-summary"),
+  getAnalyticsPromptCount: (metric, threshold) =>
+    ipcRenderer.invoke("analytics-get-prompt-count", metric, threshold),
   getPendingAnalyticsEvents: (limit, context) =>
     ipcRenderer.invoke("analytics-get-pending", limit, context),
   markAnalyticsEventsSynced: (eventIds, context) =>

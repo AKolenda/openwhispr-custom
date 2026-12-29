@@ -2062,6 +2062,11 @@ declare global {
         input: AnalyticsEventInput
       ) => Promise<{ success: boolean; eventId?: string; ignored?: boolean }>;
       getAnalyticsSummary: () => Promise<AnalyticsSummary>;
+      /** Visible local count, capped at the prompt's threshold. */
+      getAnalyticsPromptCount: (
+        metric: "dictations" | "words",
+        threshold: number
+      ) => Promise<number>;
       getPendingAnalyticsEvents: (
         limit?: number,
         context?: AnalyticsSyncContext

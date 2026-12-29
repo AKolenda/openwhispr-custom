@@ -3526,6 +3526,32 @@ class DatabaseManager {
     }
   }
 
+  getAnalyticsPromptCount(metric, threshold) {
+    if (!this.db) throw new Error("Database not initialized");
+    if (metric !== "dictations" && metric !== "words") throw new Error("Invalid prompt metric");
+    if (!Number.isSafeInteger(threshold) || threshold < 1 || threshold > 1000) {
+      throw new Error("Invalid prompt threshold");
+    }
+
+    // The app writes positive whole word counts. Any threshold-sized subset
+    // of visible events therefore suffices for either prompt.
+    const { dictations, words, hasFraction } = this.db
+      .prepare(
+        `SELECT COUNT(*) AS dictations, TOTAL(word_count) AS words,
+                MAX(typeof(word_count) != 'integer') AS hasFraction
+         FROM (
+           SELECT word_count FROM analytics_events
+           WHERE deleted_at IS NULL AND (account_id IS NULL OR account_id = ?)
+           LIMIT ?
+         )`
+      )
+      .get(this.activeAccountId || null, threshold);
+    if (metric === "dictations") return dictations;
+    // SQLite also accepts positive fractions in an INTEGER column. Keep the
+    // summary's exact grouping and rounding for those histories.
+    return Math.min(threshold, hasFraction ? this.getAnalyticsSummary().totalWords : words);
+  }
+
   getAnalyticsSummary() {
     try {
       if (!this.db) throw new Error("Database not initialized");

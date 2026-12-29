@@ -3173,6 +3173,11 @@ class IPCHandlers {
       return this.databaseManager.getAnalyticsSummary();
     });
 
+    ipcMain.handle("analytics-get-prompt-count", async (_event, metric, threshold) => {
+      await this._ensureAnalyticsHistoryBackfilled();
+      return this.databaseManager.getAnalyticsPromptCount(metric, threshold);
+    });
+
     ipcMain.handle("analytics-get-pending", async (_event, limit, context) => {
       const accountId = assertAnalyticsSyncContext(context);
       await this._ensureAnalyticsHistoryBackfilled();

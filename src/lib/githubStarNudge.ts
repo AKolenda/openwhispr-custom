@@ -1,7 +1,7 @@
 import type { UpsellDecision } from "./upsell";
 
 const LOCAL_STAR_NUDGE_DICTATIONS = 10;
-const STAR_NUDGE_DICTATIONS = 50;
+export const STAR_NUDGE_DICTATIONS = 50;
 
 export type GitHubStarNudge = "local" | "general";
 
