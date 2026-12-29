@@ -141,8 +141,6 @@ export default function CommandSearch({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const searchVersionRef = useRef(0);
   const isConversationsMode = mode === "conversations";
   const [prevOpen, setPrevOpen] = useState(open);
   const [prevNotes, setPrevNotes] = useState(notes);
@@ -152,14 +150,22 @@ export default function CommandSearch({
   // the workspace's list, and its notes filtered out with the hidden ones.
   useEffect(() => {
     if (!open || isConversationsMode) return;
+    let cancelled = false;
     window.electronAPI
       .getFolders()
-      .then(setFolders)
+      .then((items) => {
+        if (!cancelled) setFolders(items);
+      })
       .catch(() => {});
     window.electronAPI
       .getSpaces?.()
-      .then((items) => setSpaces(items ?? []))
+      .then((items) => {
+        if (!cancelled) setSpaces(items ?? []);
+      })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [open, isConversationsMode]);
 
   // Other workspaces' spaces and notes (their teamspaces and their Private) stay out of search,
@@ -193,77 +199,49 @@ export default function CommandSearch({
     setPrevOpen(open);
   }
 
+  // visibleSpaces changes with the workspace even in chat mode, where visibleSpaceIds
+  // stays null and the assistant resolves its own scope.
   useEffect(() => {
     if (!open) return;
-    if (isConversationsMode) {
-      conversationsInScope((scopeSpaceIds) =>
-        window.electronAPI?.getAgentConversationsWithPreview?.(20, 0, false, scopeSpaceIds)
-      )
-        .then((r) => {
-          if (r) setConversations(r);
-        })
-        .catch(() => {});
-    } else if (visibleSpaceIds) {
-      window.electronAPI
-        .getNotes(null, undefined, null, null, visibleSpaceIds)
-        .then(setNotes)
-        .catch(() => {});
-    }
-  }, [open, isConversationsMode, visibleSpaceIds]);
+    let cancelled = false;
+    const searching = !!query.trim();
 
-  useEffect(() => {
-    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
-    const version = ++searchVersionRef.current;
-
-    if (isConversationsMode) {
-      if (!query.trim()) {
-        conversationsInScope((scopeSpaceIds) =>
-          window.electronAPI?.getAgentConversationsWithPreview?.(20, 0, false, scopeSpaceIds)
-        )
-          .then((r) => {
-            if (searchVersionRef.current === version && r) setConversations(r);
-          })
-          .catch(() => {});
-        return;
-      }
-      searchTimerRef.current = setTimeout(async () => {
-        try {
-          const r = await conversationsInScope((scopeSpaceIds) =>
-            window.electronAPI?.semanticSearchConversations?.(query, 20, scopeSpaceIds)
-          );
-          if (searchVersionRef.current === version && r) setConversations(r);
-        } catch {
-          /* keep current */
+    async function loadResults() {
+      try {
+        if (isConversationsMode) {
+          const results = await conversationsInScope((ids) => {
+            if (cancelled) return;
+            return searching
+              ? window.electronAPI?.semanticSearchConversations?.(query, 20, ids)
+              : window.electronAPI?.getAgentConversationsWithPreview?.(20, 0, false, ids);
+          });
+          if (!cancelled && results) setConversations(results);
+        } else if (visibleSpaceIds) {
+          const results = searching
+            ? await window.electronAPI.searchNotes(
+                query,
+                undefined,
+                null,
+                null,
+                scopeSpaceIds ?? visibleSpaceIds
+              )
+            : await window.electronAPI.getNotes(null, undefined, null, null, visibleSpaceIds);
+          if (!cancelled) setNotes(results);
         }
-      }, 200);
-    } else if (visibleSpaceIds) {
-      if (!query.trim()) {
-        window.electronAPI
-          .getNotes(null, undefined, null, null, visibleSpaceIds)
-          .then(setNotes)
-          .catch(() => {});
-        return;
+      } catch {
+        /* keep current */
       }
-      searchTimerRef.current = setTimeout(async () => {
-        try {
-          const results = await window.electronAPI.searchNotes(
-            query,
-            undefined,
-            null,
-            null,
-            scopeSpaceIds ?? visibleSpaceIds
-          );
-          setNotes(results);
-        } catch {
-          /* keep current */
-        }
-      }, 200);
     }
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (searching) timer = setTimeout(loadResults, 200);
+    else void loadResults();
 
     return () => {
-      if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+      cancelled = true;
+      clearTimeout(timer);
     };
-  }, [query, isConversationsMode, scopeSpaceIds, visibleSpaceIds]);
+  }, [open, query, isConversationsMode, scopeSpaceIds, visibleSpaceIds, visibleSpaces]);
 
   if (notes !== prevNotes || query !== prevQuery) {
     setPrevNotes(notes);
