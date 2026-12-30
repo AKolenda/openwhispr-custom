@@ -97,6 +97,12 @@ function setFolderRow(db, id, columns) {
     .run(...keys.map((k) => columns[k]), id);
 }
 
+// Stay ahead of SQLite and the fake cloud even if the suite runs across New Year.
+// Keep the same ordering and timestamp formats within each scenario.
+const FUTURE_YEAR = new Date().getUTCFullYear() + 2;
+const FUTURE_SQL = `${FUTURE_YEAR}-01-01 00:00:00`;
+const FUTURE_ISO = `${FUTURE_YEAR}-01-01T00:00:00.000Z`;
+
 function shift(iso, hours) {
   return new Date(Date.parse(iso) + hours * 3600_000).toISOString();
 }
@@ -369,7 +375,7 @@ test("a renamed linked folder PATCHes /api/folders/update instead of creating a 
 
   db.renameFolder(work.id, "Work Renamed");
   // Future-dated so the pull in this same pass cannot stand in for the push ack.
-  setFolderRow(db, work.id, { updated_at: "2027-01-01 00:00:00" });
+  setFolderRow(db, work.id, { updated_at: FUTURE_SQL });
   await (await newSyncService(t)).syncAll(true);
 
   const patches = cloud.logFor("/api/folders/update");
@@ -407,8 +413,8 @@ test("a failed folder PATCH leaves that folder pending and does not abort the re
   db.renameFolder(alpha.id, "Alpha Renamed");
   db.renameFolder(beta.id, "Beta Renamed");
   // Future-dated so the pull in this same pass cannot mask the push outcome.
-  setFolderRow(db, alpha.id, { updated_at: "2027-01-01 00:00:00" });
-  setFolderRow(db, beta.id, { updated_at: "2027-01-01 00:00:00" });
+  setFolderRow(db, alpha.id, { updated_at: FUTURE_SQL });
+  setFolderRow(db, beta.id, { updated_at: FUTURE_SQL });
 
   cloud.failNext("PATCH /api/folders/update", { status: 500, error: "boom" });
   await (await newSyncService(t)).syncAll(true);
@@ -810,13 +816,13 @@ test("nesting and un-nesting a synced folder PATCHes the parent's cloud id, then
   const quarterCloudId = folderByName(db, "Q1").cloud_id;
 
   db.setFolderParent(quarter.id, parent.id);
-  setFolderRow(db, quarter.id, { updated_at: "2027-01-01 00:00:00" });
+  setFolderRow(db, quarter.id, { updated_at: FUTURE_SQL });
   await (await newSyncService(t)).syncAll(true);
   assert.equal(cloud.logFor("/api/folders/update").at(-1).body.parent_folder_id, parentCloudId);
   assert.equal(cloud.folder(quarterCloudId).parent_folder_id, parentCloudId);
 
   db.setFolderParent(quarter.id, null);
-  setFolderRow(db, quarter.id, { updated_at: "2027-01-02 00:00:00" });
+  setFolderRow(db, quarter.id, { updated_at: `${FUTURE_YEAR}-01-02 00:00:00` });
   await (await newSyncService(t)).syncAll(true);
   assert.equal(cloud.logFor("/api/folders/update").at(-1).body.parent_folder_id, null);
   assert.equal(cloud.folder(quarterCloudId).parent_folder_id, null);
@@ -977,8 +983,8 @@ test("a subfolder waits while its parent's PATCH fails and keeps its nesting", a
 
   db.renameFolder(parent.id, "Client B");
   db.renameFolder(quarter.id, "Q2");
-  setFolderRow(db, parent.id, { updated_at: "2027-01-01 00:00:00" });
-  setFolderRow(db, quarter.id, { updated_at: "2027-01-01 00:00:00" });
+  setFolderRow(db, parent.id, { updated_at: FUTURE_SQL });
+  setFolderRow(db, quarter.id, { updated_at: FUTURE_SQL });
   cloud.failNext((call) => call.path === "/api/folders/update" && call.body?.id === parentCloudId, {
     status: 500,
     error: "boom",
@@ -1013,7 +1019,7 @@ test("a new subfolder and its note go up under a parent whose rename is refused"
   await (await newSyncService(t)).syncAll(true);
   const parentCloudId = folderByName(db, "Client A").cloud_id;
   db.renameFolder(parent.id, "Client B");
-  setFolderRow(db, parent.id, { updated_at: "2027-01-01 00:00:00" });
+  setFolderRow(db, parent.id, { updated_at: FUTURE_SQL });
   const quarter = db.createFolder("Q1", null, parent.id).folder;
   const plan = db.saveNote("Plan", "body", "personal", null, null, quarter.id).note;
   const cloudPlan = () => cloud.notes().find((n) => n.client_note_id === plan.client_note_id);
@@ -1466,7 +1472,7 @@ test("a subfolder still waits for a parent whose push failed for now", async (t)
   const parent = db.createFolder("Client A").folder;
   await (await newSyncService(t)).syncAll(true);
   db.renameFolder(parent.id, "Client B");
-  setFolderRow(db, parent.id, { updated_at: "2027-01-01 00:00:00" });
+  setFolderRow(db, parent.id, { updated_at: FUTURE_SQL });
   const quarter = db.createFolder("Q1", null, parent.id).folder;
   const plan = db.saveNote("Plan", "body", "personal", null, null, quarter.id).note;
   cloud.failNext("PATCH /api/folders/update", { status: 503, error: "down" });
@@ -1493,7 +1499,7 @@ test("a subfolder PATCH the cloud refuses to nest goes top-level and pushes that
   const quarterCloudId = folderByName(db, "Q1").cloud_id;
 
   db.renameFolder(quarter.id, "Q2");
-  setFolderRow(db, quarter.id, { updated_at: "2027-01-01 00:00:00" });
+  setFolderRow(db, quarter.id, { updated_at: FUTURE_SQL });
   cloud.failNext("PATCH /api/folders/update", {
     status: 400,
     code: "invalid_parent_folder",
@@ -1595,7 +1601,7 @@ function nestLeavingTeamFolder(db, cloud) {
   db.markNoteSynced(plan.id, cloudPlan.id);
   leaveTeamAsOlderBuild(db, roadmap.id, db.getPrivateSpaceId());
   // The move comes after the seeded cloud note, or the cloud rejects it as stale.
-  db.db.prepare("UPDATE notes SET updated_at = '2027-01-01 00:00:00'").run();
+  db.db.prepare("UPDATE notes SET updated_at = ?").run(FUTURE_SQL);
   const clients = db.createFolder("Clients").folder;
   db.setFolderParent(roadmap.id, clients.id);
   browserLocalStorage.setItem("teamSpacesCapability", "true");
@@ -1706,7 +1712,7 @@ function carryTeamSubfolderOut(db, cloud) {
   const seeded = seedTeamSubfolder(db, cloud);
   leaveTeamAsOlderBuild(db, seeded.roadmap.folder.id, db.getPrivateSpaceId());
   // The move comes after the seeded cloud notes, or the cloud rejects it as stale.
-  db.db.prepare("UPDATE notes SET updated_at = '2027-01-01 00:00:00'").run();
+  db.db.prepare("UPDATE notes SET updated_at = ?").run(FUTURE_SQL);
   return seeded;
 }
 
@@ -1881,7 +1887,7 @@ test("another device's folder delete keeps a note the server holds unfiled, edit
   db.markNoteSynced(note.id, cloudNote.id, cloudNote.updated_at);
   db.updateNote(note.id, { title: "Edited here" });
   // The edit comes after the seeded cloud note, or the cloud rejects it as stale.
-  db.db.prepare("UPDATE notes SET updated_at = '2027-01-01 00:00:00'").run();
+  db.db.prepare("UPDATE notes SET updated_at = ?").run(FUTURE_SQL);
   await fromElsewhere(cloud, "DELETE", "/api/folders/delete", { id: cloudFolder.id });
   rewindFolderCursor();
 
@@ -2142,7 +2148,7 @@ async function waitingSubfolder(db, cloud, service) {
   const parent = db.createFolder("Client").folder;
   await service.syncAll(true);
   db.renameFolder(parent.id, "Client renamed");
-  setFolderRow(db, parent.id, { updated_at: "2027-01-01 00:00:00" });
+  setFolderRow(db, parent.id, { updated_at: FUTURE_SQL });
   const subfolder = db.createFolder("Q1", null, parent.id).folder;
   cloud.failWith("PATCH /api/folders/update", { status: 500, error: "down" });
   return { parent, subfolder };
@@ -2252,7 +2258,7 @@ test("a team note moved into a waiting private folder retracts at once, unfiled"
     folder_id: subfolder.id,
     left_team: 1,
     sync_status: "pending",
-    updated_at: "2027-01-01 00:00:00",
+    updated_at: FUTURE_SQL,
   });
 
   await service.pushPendingNotes();
@@ -2298,7 +2304,7 @@ test("a note that uploaded before its folder existed gets its link exactly once"
   assert.equal(noteById(db, note.id).folder_id, folder.id);
 
   db.renameFolder(folder.id, "Client renamed");
-  setFolderRow(db, folder.id, { updated_at: "2027-01-01 00:00:00" });
+  setFolderRow(db, folder.id, { updated_at: FUTURE_SQL });
   await service.syncAll(true);
   await service.syncAll(true);
   assert.equal(patches().length, 1, "later syncs of the folder don't send it again");
@@ -2324,7 +2330,7 @@ test("a newer cloud copy over a queued link is applied, never raised as a confli
     id: uploaded.cloud_id,
     base_revision: 0,
     title: "Plan from phone",
-    updated_at: "2027-01-01T00:00:00.000Z",
+    updated_at: FUTURE_ISO,
   });
   cloud.clearFailures();
 
@@ -2364,7 +2370,7 @@ test("a local edit over a queued link is real work: a newer cloud copy conflicts
     id: uploaded.cloud_id,
     base_revision: 0,
     title: "Plan from phone",
-    updated_at: "2027-01-01T00:00:00.000Z",
+    updated_at: FUTURE_ISO,
   });
   cloud.clearFailures();
   await service.pushPendingFolders();
@@ -2389,14 +2395,14 @@ async function upgradedDevice(db, cloud, service) {
   await fromElsewhere(cloud, "PATCH", "/api/folders/update", {
     id: cloudChildId,
     parent_folder_id: cloudParentId,
-    updated_at: "2027-02-01T00:00:00.000Z",
+    updated_at: `${FUTURE_YEAR}-02-01T00:00:00.000Z`,
   });
-  const stamp = "2027-02-15T00:00:00.000Z";
+  const stamp = `${FUTURE_YEAR}-02-15T00:00:00.000Z`;
   // Cursors this account owns, so its pass doesn't replay them as unowned.
   browserLocalStorage.setItem("lastSyncedAt.accountId", TEAM_ACCOUNT);
   browserLocalStorage.setItem("lastSyncedAt.folders", stamp);
   browserLocalStorage.setItem("lastSyncedAt.notes", stamp);
-  setFolderRow(db, child.id, { updated_at: "2027-02-01 00:00:00" });
+  setFolderRow(db, child.id, { updated_at: `${FUTURE_YEAR}-02-01 00:00:00` });
   return { parent, child, cloudParentId, cloudChildId, stamp };
 }
 
@@ -2434,7 +2440,7 @@ test("an upgraded device's offline rename keeps the nesting it couldn't have kno
   const service = await newSyncService(t);
   const { parent, child, cloudParentId, cloudChildId } = await upgradedDevice(db, cloud, service);
   db.renameFolder(child.id, "Q1 renamed");
-  setFolderRow(db, child.id, { updated_at: "2027-03-01 00:00:00" });
+  setFolderRow(db, child.id, { updated_at: `${FUTURE_YEAR}-03-01 00:00:00` });
 
   await service.syncAll(true);
 
@@ -2456,7 +2462,7 @@ test("an upgraded device's synced row links even when its local clock ran ahead 
   const { db, cloud } = ctx;
   const service = await newSyncService(t);
   const { parent, child } = await upgradedDevice(db, cloud, service);
-  setFolderRow(db, child.id, { updated_at: "2027-06-01 00:00:00" });
+  setFolderRow(db, child.id, { updated_at: `${FUTURE_YEAR}-06-01 00:00:00` });
 
   await service.syncAll(true);
 
@@ -2472,7 +2478,7 @@ test("a pending row with a local parent keeps it through the backfill", async (t
   const chosen = db.createFolder("Chosen").folder;
   await service.pushPendingFolders();
   assert.equal(db.setFolderParent(child.id, chosen.id).success, true);
-  setFolderRow(db, child.id, { updated_at: "2027-03-01 00:00:00" });
+  setFolderRow(db, child.id, { updated_at: `${FUTURE_YEAR}-03-01 00:00:00` });
 
   await service.syncAll(true);
 
@@ -2490,7 +2496,7 @@ test("a failed backfill skips the folder push and retries next pass", async (t) 
   const service = await newSyncService(t);
   const { parent, child, cloudParentId, cloudChildId } = await upgradedDevice(db, cloud, service);
   db.renameFolder(child.id, "Q1 renamed");
-  setFolderRow(db, child.id, { updated_at: "2027-03-01 00:00:00" });
+  setFolderRow(db, child.id, { updated_at: `${FUTURE_YEAR}-03-01 00:00:00` });
   const updatesBefore = cloud.logFor("/api/folders/update").length;
   t.mock.method(console, "error", () => {});
   cloud.failNext("/api/folders/list", { status: 500, error: "list down" });
@@ -2756,7 +2762,7 @@ test("a backup-off team-only pass backfills team folders only", async (t) => {
   const roadmap = folderByName(db, "Roadmap");
   setFolderRow(db, quarter.id, { parent_folder_id: null });
   browserLocalStorage.removeItem("cloudBackupEnabled");
-  browserLocalStorage.setItem("lastSyncedAt.folders.team", "2027-01-01T00:00:00.000Z");
+  browserLocalStorage.setItem("lastSyncedAt.folders.team", FUTURE_ISO);
   const request = browserWindow.electronAPI.cloudApiRequest;
   t.mock.method(browserWindow.electronAPI, "cloudApiRequest", async (options) => {
     const response = await request(options);
@@ -2796,7 +2802,7 @@ for (const subfolderFirst of [true, false]) {
       id: cloudChild,
       parent_folder_id: cloudNew,
       sort_order: subfolderFirst ? -1 : 100,
-      updated_at: "2027-01-01T00:00:00.000Z",
+      updated_at: FUTURE_ISO,
     });
     await fromElsewhere(cloud, "DELETE", "/api/folders/delete", { id: cloudOld });
 

@@ -33,13 +33,14 @@ const CAN_SYNC = { isSignedIn: "true", cloudBackupEnabled: "true", isSubscribed:
 const T_SHELL = "2026-07-20 10:00:00";
 const T_TRANSCRIPT = "2026-07-20 11:00:00";
 const T_PEER = "2026-07-20 13:00:00";
-const T_FUTURE = "2027-01-01 00:00:00";
+const FUTURE_YEAR = new Date().getUTCFullYear() + 2;
+const T_FUTURE = `${FUTURE_YEAR}-01-01 00:00:00`;
 
 // S2 keeps its sync cursors across every relaunch, so its edits have to be newer
 // than the wall-clock stamp a completed pass leaves behind, as real edits are.
-const F_SHELL = "2027-03-01 10:00:00";
-const F_TITLE = "2027-03-01 10:30:00";
-const F_TRANSCRIPT = "2027-03-01 11:00:00";
+const F_SHELL = `${FUTURE_YEAR}-03-01 10:00:00`;
+const F_TITLE = `${FUTURE_YEAR}-03-01 10:30:00`;
+const F_TRANSCRIPT = `${FUTURE_YEAR}-03-01 11:00:00`;
 
 function iso(sqliteTimestamp) {
   return `${sqliteTimestamp.replace(" ", "T")}.000Z`;
