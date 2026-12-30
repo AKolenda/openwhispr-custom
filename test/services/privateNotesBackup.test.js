@@ -27,6 +27,9 @@ const backfillWrites = (cloud) =>
     .filter((call) => call.method === "PATCH" && call.body?.placement_backfill)
     .map((call) => [call.path, call.body]);
 
+// Keep later cloud edits ahead of live timestamps even across New Year.
+const FUTURE_ISO = `${new Date().getUTCFullYear() + 2}-01-01T00:00:00.000Z`;
+
 const DEFAULT_WORKSPACE = { id: "workspace-default", name: "Default", is_default: true };
 const SIDE_WORKSPACE = { id: "workspace-side", name: "Side", is_default: false };
 
@@ -432,7 +435,7 @@ test("placement-capable Backup backfills clean notes and folders without losing 
     content: "Newer cloud text",
     folder_id: remoteFolder.id,
     private_workspace_id: null,
-    updated_at: "2027-01-01T00:00:00.000Z",
+    updated_at: FUTURE_ISO,
   });
   device.db.markFolderSynced(folder.id, remoteFolder.id);
   device.db.markNoteSynced(note.id, remote.id, "2026-01-01T00:00:00.000Z", "backup-owner");
@@ -770,7 +773,7 @@ test("a later explicit default placement moves a synced note out of its prior Pr
     body: {
       id: remote.id,
       private_workspace_id: "workspace-default",
-      updated_at: "2027-01-01T00:00:00.000Z",
+      updated_at: FUTURE_ISO,
     },
   });
   await device.service.syncAll(true);
@@ -844,7 +847,7 @@ test("a stale first-upgrade profile respects an explicit newer move to the defau
     client_note_id: note.client_note_id,
     content: "Updated remotely",
     private_workspace_id: "workspace-default",
-    updated_at: "2027-01-01T00:00:00.000Z",
+    updated_at: FUTURE_ISO,
   });
   device.db.markNoteSynced(note.id, remote.id, "2026-01-01T00:00:00.000Z", "backup-owner");
   await device.service.syncAll(true);
@@ -964,7 +967,7 @@ test("with Backup off an owned team-to-Private transition retains its explicit w
     workspace_id: null,
     space_id: null,
     private_workspace_id: "workspace-beta",
-    updated_at: "2027-01-01T00:00:00.000Z",
+    updated_at: FUTURE_ISO,
   };
   await cloud.request({
     path: "/api/folders/update",
