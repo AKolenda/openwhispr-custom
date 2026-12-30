@@ -21,6 +21,7 @@ const { readSkillArchive, isSafeArchivePath, hasClashingPaths } = require("./ski
 
 const ARCHIVE_EXTENSIONS = new Set([".zip", ".skill"]);
 const FINDER_JUNK = ".DS_Store";
+const CTIME_MARGIN_MS = 2000;
 // Ships with the app, read-only, and never listed in the library.
 const BUILTIN_DIR = path.join(__dirname, "builtin");
 const SKILL_CREATOR = "skill-creator";
@@ -79,6 +80,7 @@ function byPath(a, b) {
 
 // Lists a skill folder without following links; any link makes the skill unreadable.
 function walkSkillFolder(root) {
+  const settledBefore = Date.now() - CTIME_MARGIN_MS;
   const files = [];
   let bytes = 0;
   const metadata = [];
@@ -113,7 +115,11 @@ function walkSkillFolder(root) {
   }
   // Every entry matters: one future-dated file must not hide another file's edit or chmod.
   metadata.sort((left, right) => (left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0));
-  return { files, bytes, tooMany: false, fingerprint: JSON.stringify(metadata) };
+  // An attachment can carry a future mtime. Use ctime to judge how recent the change is.
+  const settled = metadata.every(
+    ([, , , ctimeMs]) => Number.isFinite(ctimeMs) && ctimeMs > 0 && ctimeMs < settledBefore
+  );
+  return { files, bytes, tooMany: false, fingerprint: JSON.stringify(metadata), settled };
 }
 
 function folderProblem(name, code) {
@@ -372,23 +378,30 @@ class SkillLibrary {
       if (!found.has(name)) this.inspected.delete(name);
     }
 
-    const states = new Map(this.database.getSkillStates().map((state) => [state.name, state]));
+    let rows = this.database.getSkillStates();
+    const states = new Map(rows.map((state) => [state.name, state]));
+    let changed = false;
     for (const [name, inspected] of found) {
       const state = states.get(name);
       // A folder that appeared outside the app stays off until the user switches it on.
-      if (!state)
+      if (!state) {
         this.database.upsertSkillState(name, { enabled: false, contentHash: inspected.hash });
-      else if (inspected.hash && inspected.hash !== state.contentHash) {
+        changed = true;
+      } else if (inspected.hash && inspected.hash !== state.contentHash) {
         this.database.upsertSkillState(name, { contentHash: inspected.hash });
+        changed = true;
       }
     }
     for (const name of states.keys()) {
       // A temporary lock can leave the only copy moved aside until the next start.
-      if (!found.has(name) && !awaitingRecovery.has(name)) this.database.deleteSkillState(name);
+      if (!found.has(name) && !awaitingRecovery.has(name)) {
+        this.database.deleteSkillState(name);
+        changed = true;
+      }
     }
 
-    return this.database
-      .getSkillStates()
+    if (changed) rows = this.database.getSkillStates();
+    return rows
       .filter((state) => found.has(state.name))
       .map((state) => toSummary(found.get(state.name), state));
   }
@@ -802,6 +815,7 @@ class SkillLibrary {
       // does one whose files can't be read to compare: past this computer's own limits, holding
       // a link, or not readable by the app.
       if (!onDisk.isDirectory() || onDisk.isSymbolicLink()) return skip("unreadable");
+      this.inspected.delete(name);
       here = this._inspect(name);
       if (here.tooLargeToSync) return skip("tooLargeToSync");
       if (!here.hash) return skip("unreadable");
@@ -849,7 +863,10 @@ class SkillLibrary {
     if (walked.bytes > SKILL_LIMITS.maxBytes) return folderProblem(name, "tooLarge");
 
     const cached = this.inspected.get(name);
-    if (cached?.fingerprint === walked.fingerprint) return cached;
+    const sameMetadata = cached?.fingerprint === walked.fingerprint;
+    // Two edits can share a timestamp. A recent snapshot needs another read even if the
+    // next scan comes long after the edit.
+    if (sameMetadata && cached.settled && walked.settled) return cached;
     let files;
     try {
       files = walked.files.map((file) => ({
@@ -860,10 +877,16 @@ class SkillLibrary {
       debugLogger.warn("Could not read a skill's files", { name, error: error.message }, "skills");
       return folderProblem(name, "unreadable");
     }
+    const hash = contentHash(files);
+    if (sameMetadata && cached.hash === hash) {
+      cached.settled = walked.settled;
+      return cached;
+    }
     const inspected = {
       ...validateSkillFiles(files, { folderName: name, source: "disk" }),
-      hash: contentHash(files),
+      hash,
       fingerprint: walked.fingerprint,
+      settled: walked.settled,
       tooLargeToSync: sizeProblem(files, SYNC_LIMITS) !== null,
     };
     this.inspected.set(name, inspected);
